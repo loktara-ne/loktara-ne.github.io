@@ -42,7 +42,7 @@ Sans configuration, la traduction fonctionne déjà avec le moteur de secours. P
 1. **Edge Functions** → **Secrets** (ou Project Settings → Edge Functions).
 2. Ajoutez :
    - `DEEPL_API_KEY` = votre clé DeepL
-   - `ALLOWED_ORIGINS` = `https://loktara.github.io`
+   - `ALLOWED_ORIGINS` = `https://loktara-ne.github.io`
 3. Enregistrez.
 
 ### 4. Vérifier
