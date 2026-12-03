@@ -10,7 +10,7 @@ la **chiffre** avec votre mot de passe de sauvegarde, et la garde **30 jours** d
    **Session pooler** > copiez l'URI `postgresql://postgres.xxxx:[YOUR-PASSWORD]@aws-…pooler.supabase.com:5432/postgres`
    et remplacez `[YOUR-PASSWORD]` par le mot de passe de la base
    (Project Settings > Database > Reset database password si vous ne l'avez plus).
-2. **Secrets GitHub** — dépôt `guide-pediatrique.github.io` > **Settings** > **Secrets and variables** >
+2. **Secrets GitHub** — dépôt `loktara.github.io` > **Settings** > **Secrets and variables** >
    **Actions** > **New repository secret** :
    - `SUPABASE_DB_URL` : la chaîne de l'étape 1
    - `SAUVEGARDE_MOT_DE_PASSE` : une phrase secrète d'au moins 16 caractères. **Notez-la sur papier** :

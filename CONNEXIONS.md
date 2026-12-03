@@ -34,7 +34,7 @@ Connexion possible par e-mail **ou** téléphone (champ `tel` déclaré comme id
 
 ```bash
 cd serveur
-SECRET="une-longue-chaine-aleatoire" ORIGINS="https://guide-pediatrique.github.io" ADMINS="vous@exemple.com" PORT=8787 node server.mjs
+SECRET="une-longue-chaine-aleatoire" ORIGINS="https://loktara.github.io" ADMINS="vous@exemple.com" PORT=8787 node server.mjs
 ```
 
 Puis dans `config.js` : `window.PG_SERVEUR = { type: "rest", url: "https://adresse-du-serveur" };`. Les données sont enregistrées dans `guide.db` (SQLite). Pour MySQL, PostgreSQL, SQL Server ou MongoDB, gardez les mêmes routes et remplacez la section « STOCKAGE » de `server.mjs` par les requêtes de votre base (ou réécrivez le serveur dans le langage de votre choix : PHP, Python, Java…).
