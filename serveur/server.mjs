@@ -134,6 +134,12 @@ function avRpc(name, b, me) {
     case "avis_admin_liste": adm(); return q.allUsers.all().map(u => { const a = AV.acces.get(u.id) || {}; return { user_id: u.id, nom: u.nom, prenom: u.prenom, email: u.email, profession: u.profession, specialite: u.specialite || null, statut: a.statut || "aucun", carte: !!a.carte, message: a.message || null, demande_le: a.demande_le || null, decide_le: a.decide_le || null, motif: a.motif || null, coherent: !a.groupe || (a.groupe === u.profession && (a.specialite || null) === (u.specialite || null)) }; })
       .sort((x, y) => (y.statut === "attente") - (x.statut === "attente") || String(y.demande_le || "").localeCompare(String(x.demande_le || "")));
     case "avis_admin_carte": adm(); return (AV.acces.get(b.p_user) || {}).carte || null;
+    case "admin_changer_profil": { adm(); const pr = b.p_profession; let sp = b.p_specialite || null; if (!PROFS.includes(pr)) throw avErr("Profession invalide");
+      if (["resident", "specialiste"].includes(pr)) { if (!SPECS.includes(sp)) throw avErr("Choisissez une spécialité valide"); } else sp = null;
+      if (!q.userById.get(b.p_user)) throw avErr("Utilisateur introuvable");
+      db.prepare("UPDATE users SET profession=?, specialite=? WHERE id=?").run(pr, sp, b.p_user);
+      db.prepare("UPDATE avis_acces SET groupe=?, specialite=? WHERE user_id=?").run(pr, sp, b.p_user);
+      return { id: b.p_user, profession: pr, specialite: sp }; }
     case "avis_admin_decider": { adm(); if (!["actif", "refuse", "suspendu"].includes(b.p_statut)) throw avErr("Statut invalide"); const u = q.userById.get(b.p_user); if (!u) throw avErr("Utilisateur introuvable");
       AV.upAcces.run(u.id, u.profession, u.specialite || null, b.p_statut, null, null, null, nowIso(), String(b.p_motif || "").slice(0, 300)); return null; }
     case "avis_admin_avis": adm(); return AV.recent.all(ago(864e5)).map(avJson);
