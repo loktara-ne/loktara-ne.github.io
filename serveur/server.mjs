@@ -34,13 +34,26 @@ CREATE TABLE IF NOT EXISTS avis_acces(user_id TEXT PRIMARY KEY, groupe TEXT, sta
 CREATE TABLE IF NOT EXISTS avis(id TEXT PRIMARY KEY, groupe TEXT, cree_le TEXT, ticket_hash TEXT, contenu TEXT, nb_rep INTEGER DEFAULT 0, derniere_rep TEXT);
 CREATE TABLE IF NOT EXISTS avis_reponses(id TEXT PRIMARY KEY, avis_id TEXT, cree_le TEXT, ticket_hash TEXT, par_demandeur INTEGER, contenu TEXT);
 CREATE TABLE IF NOT EXISTS contenus(id TEXT PRIMARY KEY, data TEXT, maj TEXT);
-CREATE TABLE IF NOT EXISTS avis_quota(user_id TEXT, jour TEXT, n_avis INTEGER DEFAULT 0, n_rep INTEGER DEFAULT 0, PRIMARY KEY(user_id,jour));`);
+CREATE TABLE IF NOT EXISTS avis_quota(user_id TEXT, jour TEXT, n_avis INTEGER DEFAULT 0, n_rep INTEGER DEFAULT 0, PRIMARY KEY(user_id,jour));
+CREATE TABLE IF NOT EXISTS annuaire(id TEXT PRIMARY KEY, type TEXT, nom TEXT, secteur TEXT, ville TEXT, quartier TEXT, tel TEXT, horaires TEXT, offres TEXT, specialites TEXT, prix TEXT, infos TEXT,
+  cree_le TEXT, maj_le TEXT, confirme_le TEXT, nb_confirm INTEGER DEFAULT 1, nb_signal INTEGER DEFAULT 0, masque INTEGER DEFAULT 0, cree_par TEXT);
+CREATE TABLE IF NOT EXISTS annuaire_votes(entree TEXT, user_id TEXT, sorte TEXT, motif TEXT, le TEXT, PRIMARY KEY(entree,user_id,sorte));`);
+/* Loktara (v13) : colonnes ajoutées aux bases existantes */
+for (const [t, c] of [["users", "specialite TEXT"], ["avis_acces", "specialite TEXT"], ["avis", "specialite TEXT"], ["avis_reponses", "role TEXT"], ["avis_quota", "n_annu INTEGER DEFAULT 0"]])
+  try { db.exec(`ALTER TABLE ${t} ADD COLUMN ${c}`); } catch { /* déjà présente */ }
+db.exec(`UPDATE users SET profession='specialiste', specialite=COALESCE(specialite,'pediatrie') WHERE profession='pediatre';
+UPDATE users SET specialite=COALESCE(specialite,'pediatrie') WHERE profession='resident';
+UPDATE avis_acces SET groupe='specialiste', specialite=COALESCE(specialite,'pediatrie') WHERE groupe='pediatre';
+UPDATE avis_acces SET specialite=COALESCE(specialite,'pediatrie') WHERE groupe='resident';
+UPDATE avis SET groupe='specialiste' WHERE groupe='pediatre'; UPDATE avis SET specialite='pediatrie' WHERE specialite IS NULL;`);
+const SPECS = ["pediatrie", "infectiologie", "nephrologie", "pneumologie", "cardiologie", "traumatologie", "chirurgie", "hematologie", "medecine_interne", "anesthesie", "urgences"];
+const PROFS = ["etudiant", "resident", "generaliste", "specialiste"];
 const q = {
   userByEmail: db.prepare("SELECT * FROM users WHERE email=?"),
   userByIdent: db.prepare("SELECT * FROM users WHERE email=? OR replace(tel,' ','')=?"),
   userById: db.prepare("SELECT * FROM users WHERE id=?"),
-  addUser: db.prepare("INSERT INTO users(id,nom,prenom,email,tel,profession,hash,is_admin,created_at) VALUES(?,?,?,?,?,?,?,?,?)"),
-  updUser: db.prepare("UPDATE users SET nom=?,prenom=?,tel=? WHERE id=?"),
+  addUser: db.prepare("INSERT INTO users(id,nom,prenom,email,tel,profession,specialite,hash,is_admin,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)"),
+  updUser: db.prepare("UPDATE users SET nom=?,prenom=?,tel=?,specialite=? WHERE id=?"),
   setHash: db.prepare("UPDATE users SET hash=? WHERE id=?"),
   allUsers: db.prepare("SELECT * FROM users ORDER BY created_at DESC"),
   list: db.prepare("SELECT data FROM records WHERE col=? AND user_id=? ORDER BY updated_at DESC"),
@@ -57,40 +70,55 @@ const sign = uid => { const p = b64(JSON.stringify({ uid, exp: Date.now() + 7 * 
 const verify = t => { const [p, s] = (t || "").split("."); if (!p || !s) return null; const ok = createHmac("sha256", SECRET).update(p).digest("base64url");
   if (ok.length !== s.length || !timingSafeEqual(Buffer.from(ok), Buffer.from(s))) return null; const j = JSON.parse(Buffer.from(p, "base64url")); return j.exp > Date.now() ? j.uid : null; };
 const PW_RE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/;
-const pub = u => ({ id: u.id, nom: u.nom, prenom: u.prenom, email: u.email, tel: u.tel, profession: u.profession, isAdmin: !!u.is_admin || ADMINS.includes(u.email), createdAt: u.created_at });
+const pub = u => ({ id: u.id, nom: u.nom, prenom: u.prenom, email: u.email, tel: u.tel, profession: u.profession, specialite: u.specialite || null, isAdmin: !!u.is_admin || ADMINS.includes(u.email), createdAt: u.created_at });
 const hits = new Map(); // limite simple des tentatives de connexion
 const limited = ip => { const n = Date.now(), a = (hits.get(ip) || []).filter(t => n - t < 15 * 60e3); a.push(n); hits.set(ip, a); return a.length > 20; };
 
 
-/* ===== AVIS ENTRE CONFRÈRES (mêmes règles que supabase_v9.sql) =====
+/* ===== AVIS DE SPÉCIALISTE (mêmes règles que supabase_v9.sql + v13) =====
    Les tables d'avis ne stockent aucun identifiant d'utilisateur. */
 const H = t => createHash("sha256").update(String(t), "utf8").digest("hex");
 const nowIso = () => new Date().toISOString(), ago = ms => new Date(Date.now() - ms).toISOString();
 const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i;
 const AV = {
   acces: db.prepare("SELECT * FROM avis_acces WHERE user_id=?"),
-  upAcces: db.prepare("INSERT INTO avis_acces(user_id,groupe,statut,carte,message,demande_le,decide_le,motif) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET groupe=excluded.groupe,statut=excluded.statut,carte=excluded.carte,message=COALESCE(excluded.message,avis_acces.message),demande_le=COALESCE(excluded.demande_le,avis_acces.demande_le),decide_le=excluded.decide_le,motif=excluded.motif"),
+  upAcces: db.prepare("INSERT INTO avis_acces(user_id,groupe,specialite,statut,carte,message,demande_le,decide_le,motif) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET groupe=excluded.groupe,specialite=excluded.specialite,statut=excluded.statut,carte=excluded.carte,message=COALESCE(excluded.message,avis_acces.message),demande_le=COALESCE(excluded.demande_le,avis_acces.demande_le),decide_le=excluded.decide_le,motif=excluded.motif"),
   get: db.prepare("SELECT * FROM avis WHERE id=?"),
-  ins: db.prepare("INSERT INTO avis(id,groupe,cree_le,ticket_hash,contenu,nb_rep) VALUES(?,?,?,?,?,0)"),
+  ins: db.prepare("INSERT INTO avis(id,groupe,specialite,cree_le,ticket_hash,contenu,nb_rep) VALUES(?,?,?,?,?,?,0)"),
   reps: db.prepare("SELECT * FROM avis_reponses WHERE avis_id=? ORDER BY cree_le"),
-  insRep: db.prepare("INSERT INTO avis_reponses(id,avis_id,cree_le,ticket_hash,par_demandeur,contenu) VALUES(?,?,?,?,?,?)"),
+  insRep: db.prepare("INSERT INTO avis_reponses(id,avis_id,cree_le,ticket_hash,par_demandeur,role,contenu) VALUES(?,?,?,?,?,?,?)"),
   incRep: db.prepare("UPDATE avis SET nb_rep=nb_rep+?, derniere_rep=? WHERE id=?"),
-  groupe: db.prepare("SELECT * FROM avis WHERE groupe=? ORDER BY cree_le DESC LIMIT 400"),
+  groupe: db.prepare("SELECT * FROM avis WHERE specialite=? ORDER BY cree_le DESC LIMIT 400"),
   recent: db.prepare("SELECT * FROM avis WHERE cree_le>? ORDER BY cree_le DESC"),
   del: db.prepare("DELETE FROM avis WHERE id=? AND ticket_hash=?"),
   delReps: db.prepare("DELETE FROM avis_reponses WHERE avis_id NOT IN (SELECT id FROM avis)"),
   purge: db.prepare("DELETE FROM avis WHERE cree_le<?"),
-  quota: db.prepare("INSERT INTO avis_quota(user_id,jour,n_avis,n_rep) VALUES(?,?,?,?) ON CONFLICT(user_id,jour) DO UPDATE SET n_avis=n_avis+excluded.n_avis,n_rep=n_rep+excluded.n_rep RETURNING n_avis,n_rep"),
+  quota: db.prepare("INSERT INTO avis_quota(user_id,jour,n_avis,n_rep,n_annu) VALUES(?,?,?,?,?) ON CONFLICT(user_id,jour) DO UPDATE SET n_avis=n_avis+excluded.n_avis,n_rep=n_rep+excluded.n_rep,n_annu=n_annu+excluded.n_annu RETURNING n_avis,n_rep,n_annu"),
 };
-const avGroupe = me => { const a = AV.acces.get(me.id); return a && a.statut === "actif" && a.groupe === me.profession ? a.groupe : null; };
+const avGroupe = me => { const a = AV.acces.get(me.id); return a && a.statut === "actif" && a.groupe === me.profession && (a.specialite || null) === (me.specialite || null) ? a.groupe : null; };
+const avRepondant = me => ["specialiste", "resident"].includes(avGroupe(me)) ? me.specialite : null;
 const avVisible = a => (a.nb_rep === 0 && a.cree_le > ago(7 * 864e5)) || a.cree_le > ago(864e5);
-const avJson = a => ({ id: a.id, groupe: a.groupe, cree_le: a.cree_le, nb_rep: a.nb_rep, contenu: JSON.parse(a.contenu),
-  reponses: AV.reps.all(a.id).map(r => ({ id: r.id, cree_le: r.cree_le, p: r.ticket_hash.slice(0, 10), par_demandeur: !!r.par_demandeur, contenu: JSON.parse(r.contenu) })) });
+const avJson = a => ({ id: a.id, groupe: a.groupe, specialite: a.specialite, cree_le: a.cree_le, nb_rep: a.nb_rep, contenu: JSON.parse(a.contenu),
+  reponses: AV.reps.all(a.id).map(r => ({ id: r.id, cree_le: r.cree_le, p: r.ticket_hash.slice(0, 10), par_demandeur: !!r.par_demandeur, role: r.role || null, contenu: JSON.parse(r.contenu) })) });
 const avPurge = () => { AV.purge.run(ago(15 * 864e5)); AV.delReps.run(); };
 const avErr = m => Object.assign(new Error(m), { status: 400 });
-const monAcces = me => { const a = AV.acces.get(me.id) || {}; return { profession: me.profession, statut: a.statut || "aucun", groupe: a.groupe || null, actif: !!avGroupe(me), motif: a.motif || null, demande_le: a.demande_le || null, decide_le: a.decide_le || null, carte: !!a.carte }; };
+const AN_TYPES = ["imagerie", "laboratoire", "consultation", "pharmacie", "hopital"];
+const AN = {
+  all: db.prepare("SELECT * FROM annuaire ORDER BY confirme_le DESC"),
+  get: db.prepare("SELECT * FROM annuaire WHERE id=?"),
+  ins: db.prepare("INSERT INTO annuaire(id,type,nom,secteur,ville,quartier,tel,horaires,offres,specialites,prix,infos,cree_le,maj_le,confirme_le,nb_confirm,nb_signal,masque,cree_par) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,0,0,?)"),
+  upd: db.prepare("UPDATE annuaire SET type=?,nom=?,secteur=?,ville=?,quartier=?,tel=?,horaires=?,offres=?,specialites=?,prix=?,infos=?,maj_le=?,confirme_le=?,nb_signal=0 WHERE id=?"),
+  vote: db.prepare("INSERT INTO annuaire_votes(entree,user_id,sorte,motif,le) VALUES(?,?,?,?,?) ON CONFLICT(entree,user_id,sorte) DO UPDATE SET le=excluded.le"),
+  myVote: db.prepare("SELECT * FROM annuaire_votes WHERE entree=? AND user_id=? AND sorte=?"),
+  conf: db.prepare("UPDATE annuaire SET nb_confirm=nb_confirm+1, confirme_le=? WHERE id=?"),
+  sig: db.prepare("UPDATE annuaire SET nb_signal=nb_signal+1, masque=CASE WHEN nb_signal+1>=3 THEN 1 ELSE masque END WHERE id=?"),
+};
+const anJson = (e, me) => { const ok = AN.myVote.get(e.id, me.id, "ok"); return { id: e.id, type: e.type, nom: e.nom, secteur: e.secteur, ville: e.ville, quartier: e.quartier, tel: e.tel, horaires: e.horaires,
+  offres: e.offres || "", specialites: JSON.parse(e.specialites || "[]"), prix: e.prix, infos: e.infos, cree_le: e.cree_le, maj_le: e.maj_le, confirme_le: e.confirme_le, nb_confirm: e.nb_confirm,
+  nb_signal: e.nb_signal, masque: !!e.masque, confirme_par_moi: !!ok && ok.le > ago(7 * 864e5), signale_par_moi: !!AN.myVote.get(e.id, me.id, "signal") }; };
+const monAcces = me => { const a = AV.acces.get(me.id) || {}; return { profession: me.profession, specialite: me.specialite || null, statut: a.statut || "aucun", groupe: a.groupe || null, actif: !!avGroupe(me), repondant: avRepondant(me), motif: a.motif || null, demande_le: a.demande_le || null, decide_le: a.decide_le || null, carte: !!a.carte }; };
 function avRpc(name, b, me) {
-  const isAdm = pub(me).isAdmin, adm = () => { if (!isAdm) throw Object.assign(new Error("Réservé à l'administrateur"), { status: 403 }); };
+  const isAdm = pub(me).isAdmin, annuPeut = () => !!avGroupe(me) || isAdm, adm = () => { if (!isAdm) throw Object.assign(new Error("Réservé à l'administrateur"), { status: 403 }); };
   const need = () => { const g = avGroupe(me); if (!g) throw Object.assign(new Error("Accès à l'option Avis non autorisé"), { status: 403 }); return g; };
   const okContenu = c => { if (!c || typeof c !== "object" || Array.isArray(c)) throw avErr("Contenu invalide"); const t = JSON.stringify(c); if (EMAIL_RE.test(t)) throw avErr("Adresse e-mail interdite dans un avis (anonymat)"); return t; };
   switch (name) {
@@ -101,27 +129,58 @@ function avRpc(name, b, me) {
       const a = AV.acces.get(me.id);
       if (a && a.statut === "actif" && avGroupe(me)) return monAcces(me);
       if (a && a.statut === "suspendu") throw avErr("Accès suspendu par l'administrateur");
-      AV.upAcces.run(me.id, me.profession, "attente", carte, String(b.p_message || "").slice(0, 500), nowIso(), null, null); return monAcces(me);
+      AV.upAcces.run(me.id, me.profession, me.specialite || null, "attente", carte, String(b.p_message || "").slice(0, 500), nowIso(), null, null); return monAcces(me);
     }
-    case "avis_admin_liste": adm(); return q.allUsers.all().map(u => { const a = AV.acces.get(u.id) || {}; return { user_id: u.id, nom: u.nom, prenom: u.prenom, email: u.email, profession: u.profession, statut: a.statut || "aucun", carte: !!a.carte, message: a.message || null, demande_le: a.demande_le || null, decide_le: a.decide_le || null, motif: a.motif || null, coherent: !a.groupe || a.groupe === u.profession }; })
+    case "avis_admin_liste": adm(); return q.allUsers.all().map(u => { const a = AV.acces.get(u.id) || {}; return { user_id: u.id, nom: u.nom, prenom: u.prenom, email: u.email, profession: u.profession, specialite: u.specialite || null, statut: a.statut || "aucun", carte: !!a.carte, message: a.message || null, demande_le: a.demande_le || null, decide_le: a.decide_le || null, motif: a.motif || null, coherent: !a.groupe || (a.groupe === u.profession && (a.specialite || null) === (u.specialite || null)) }; })
       .sort((x, y) => (y.statut === "attente") - (x.statut === "attente") || String(y.demande_le || "").localeCompare(String(x.demande_le || "")));
     case "avis_admin_carte": adm(); return (AV.acces.get(b.p_user) || {}).carte || null;
     case "avis_admin_decider": { adm(); if (!["actif", "refuse", "suspendu"].includes(b.p_statut)) throw avErr("Statut invalide"); const u = q.userById.get(b.p_user); if (!u) throw avErr("Utilisateur introuvable");
-      AV.upAcces.run(u.id, u.profession, b.p_statut, null, null, null, nowIso(), String(b.p_motif || "").slice(0, 300)); return null; }
+      AV.upAcces.run(u.id, u.profession, u.specialite || null, b.p_statut, null, null, null, nowIso(), String(b.p_motif || "").slice(0, 300)); return null; }
     case "avis_admin_avis": adm(); return AV.recent.all(ago(864e5)).map(avJson);
-    case "avis_liste": { const g = need(); avPurge(); return AV.groupe.all(g).filter(avVisible).slice(0, 150).map(avJson); }
-    case "avis_publier": { const g = need(); if (String(b.p_ticket || "").length < 32) throw avErr("Ticket invalide"); if (!/^av-[a-z0-9]{10,40}$/.test(b.p_id || "")) throw avErr("Identifiant invalide");
+    case "avis_liste": { need(); avPurge(); const sp = avRepondant(me); return sp ? AV.groupe.all(sp).filter(avVisible).slice(0, 150).map(avJson) : []; }
+    case "avis_publier": { const g = need(); if (!SPECS.includes(b.p_specialite)) throw avErr("Choisissez la spécialité sollicitée"); if (String(b.p_ticket || "").length < 32) throw avErr("Ticket invalide"); if (!/^av-[a-z0-9]{10,40}$/.test(b.p_id || "")) throw avErr("Identifiant invalide");
       const t = okContenu(b.p_contenu); if (Buffer.byteLength(t) >= 40000) throw avErr("Avis trop long");
-      if (AV.quota.get(me.id, nowIso().slice(0, 10), 1, 0).n_avis > 20) throw avErr("Limite de 20 demandes par jour atteinte");
-      avPurge(); AV.ins.run(b.p_id, g, nowIso(), H(b.p_ticket), t); return avJson(AV.get.get(b.p_id)); }
+      if (AV.quota.get(me.id, nowIso().slice(0, 10), 1, 0, 0).n_avis > 20) throw avErr("Limite de 20 demandes par jour atteinte");
+      avPurge(); AV.ins.run(b.p_id, g, b.p_specialite, nowIso(), H(b.p_ticket), t); return avJson(AV.get.get(b.p_id)); }
     case "avis_repondre": { if (String(b.p_ticket || "").length < 32) throw avErr("Ticket invalide"); if (!/^rp-[a-z0-9]{10,40}$/.test(b.p_id || "")) throw avErr("Identifiant invalide");
-      const a = AV.get.get(b.p_avis); if (!a) throw avErr("Avis introuvable ou expiré"); const th = H(b.p_ticket), dem = a.ticket_hash === th, g = avGroupe(me);
-      if (!dem && (!g || g !== a.groupe || !avVisible(a))) throw avErr("Avis introuvable ou expiré");
+      const a = AV.get.get(b.p_avis); if (!a) throw avErr("Avis introuvable ou expiré"); const th = H(b.p_ticket), dem = a.ticket_hash === th, sp = avRepondant(me);
+      if (!dem && (!sp || sp !== a.specialite || !avVisible(a))) throw avErr("Avis introuvable ou expiré");
       const t = okContenu(b.p_contenu); if (Buffer.byteLength(t) >= 20000) throw avErr("Réponse trop longue");
-      if (AV.quota.get(me.id, nowIso().slice(0, 10), 0, 1).n_rep > 200) throw avErr("Limite de réponses du jour atteinte");
-      AV.insRep.run(b.p_id, a.id, nowIso(), th, dem ? 1 : 0, t); AV.incRep.run(dem ? 0 : 1, nowIso(), a.id); return avJson(AV.get.get(a.id)); }
+      if (AV.quota.get(me.id, nowIso().slice(0, 10), 0, 1, 0).n_rep > 200) throw avErr("Limite de réponses du jour atteinte");
+      AV.insRep.run(b.p_id, a.id, nowIso(), th, dem ? 1 : 0, dem ? "demandeur" : avGroupe(me), t); AV.incRep.run(dem ? 0 : 1, nowIso(), a.id); return avJson(AV.get.get(a.id)); }
     case "avis_mes": return (Array.isArray(b.p_items) ? b.p_items.slice(0, 300) : []).map(x => { const a = x && AV.get.get(String(x.id)); return a && a.ticket_hash === H(x.ticket) ? avJson(a) : null; }).filter(Boolean);
     case "avis_supprimer": AV.del.run(String(b.p_id), H(b.p_ticket)); AV.delReps.run(); return null;
+    /* ----- « Où trouver ? » (mêmes règles que supabase_v13.sql) ----- */
+    case "annu_liste": return { peut: annuPeut(), entrees: AN.all.all().filter(e => !e.masque || isAdm).slice(0, 3000).map(e => anJson(e, me)) };
+    case "annu_enregistrer": { if (!annuPeut()) throw Object.assign(new Error("Seuls les soignants dont l'accès est validé peuvent compléter l'annuaire"), { status: 403 });
+      const p = b.p && typeof b.p === "object" && !Array.isArray(b.p) ? b.p : null; if (!p) throw avErr("Fiche invalide");
+      const T = (k, n) => { const v = String(p[k] ?? "").trim(); return v ? v.slice(0, n) : null; };
+      const type = T("type", 20), nom = T("nom", 120), ville = T("ville", 60);
+      if (!type || !nom || !ville) throw avErr("Type, nom et ville sont obligatoires");
+      if (!AN_TYPES.includes(type)) throw avErr("Type invalide"); if (nom.length < 2 || ville.length < 2) throw avErr("Nom ou ville trop court");
+      const secteur = T("secteur", 20); if (secteur && !["public", "prive", "confessionnel"].includes(secteur)) throw avErr("Secteur invalide");
+      if (AV.quota.get(me.id, nowIso().slice(0, 10), 0, 0, 1).n_annu > 40) throw avErr("Limite de 40 enregistrements par jour atteinte");
+      const sps = JSON.stringify([...new Set((Array.isArray(p.specialites) ? p.specialites : []).filter(x => SPECS.includes(x)))]);
+      const v = [type, nom, secteur, ville, T("quartier", 80), T("tel", 40), T("horaires", 160), T("offres", 1500) || "", sps, T("prix", 300), T("infos", 500)];
+      let id = p.id ? String(p.id) : null;
+      if (id) { const e = AN.get.get(id); if (!e || (e.masque && !isAdm)) throw avErr("Fiche introuvable");
+        AN.upd.run(...v, nowIso(), nowIso(), id); db.prepare("DELETE FROM annuaire_votes WHERE entree=? AND sorte='signal'").run(id); }
+      else { id = randomUUID(); AN.ins.run(id, ...v, nowIso(), nowIso(), nowIso(), me.id); }
+      AN.vote.run(id, me.id, "ok", null, nowIso()); return anJson(AN.get.get(id), me); }
+    case "annu_confirmer": { if (!annuPeut()) throw Object.assign(new Error("Seuls les soignants dont l'accès est validé peuvent confirmer"), { status: 403 });
+      const e = AN.get.get(String(b.p_id)); if (!e || e.masque) throw avErr("Fiche introuvable");
+      const v = AN.myVote.get(e.id, me.id, "ok"); if (!v || v.le < ago(7 * 864e5)) { AN.vote.run(e.id, me.id, "ok", null, nowIso()); AN.conf.run(nowIso(), e.id); }
+      return anJson(AN.get.get(e.id), me); }
+    case "annu_signaler": { const e = AN.get.get(String(b.p_id)); if (!e || e.masque) throw avErr("Fiche introuvable");
+      if (!AN.myVote.get(e.id, me.id, "signal")) { AN.vote.run(e.id, me.id, "signal", String(b.p_motif || "").slice(0, 200) || null, nowIso()); AN.sig.run(e.id); }
+      return anJson(AN.get.get(e.id), me); }
+    case "annu_admin": adm(); return AN.all.all().filter(e => e.masque || e.nb_signal > 0).sort((x, y) => y.masque - x.masque || y.nb_signal - x.nb_signal)
+      .map(e => ({ ...anJson(e, me), motifs: db.prepare("SELECT motif FROM annuaire_votes WHERE entree=? AND sorte='signal' AND motif IS NOT NULL").all(e.id).map(r => r.motif) }));
+    case "annu_admin_action": { adm(); const id = String(b.p_id);
+      if (b.p_action === "supprimer") { db.prepare("DELETE FROM annuaire WHERE id=?").run(id); db.prepare("DELETE FROM annuaire_votes WHERE entree=?").run(id); }
+      else if (b.p_action === "masquer") db.prepare("UPDATE annuaire SET masque=1 WHERE id=?").run(id);
+      else if (b.p_action === "retablir") { db.prepare("UPDATE annuaire SET masque=0, nb_signal=0 WHERE id=?").run(id); db.prepare("DELETE FROM annuaire_votes WHERE entree=? AND sorte='signal'").run(id); }
+      else throw avErr("Action inconnue"); return null; }
   }
   throw Object.assign(new Error("Fonction inconnue"), { status: 404 });
 }
@@ -151,15 +210,17 @@ http.createServer(async (req, res) => {
       try { const b = await readFile(f); res.writeHead(200, { "Content-Type": MIME[extname(f)] || "application/octet-stream", "Cache-Control": "no-cache" }); return res.end(b); }
       catch { return err(res, 404, "Introuvable"); }
     }
-    if (p === "/health") return send(res, 200, { ok: true, nom: "Serveur Guide de Pédiatrie" });
+    if (p === "/health") return send(res, 200, { ok: true, nom: "Serveur Loktara" });
 
     if (p === "/auth/register" && req.method === "POST") {
       const b = await readJSON(req), email = String(b.email || "").trim().toLowerCase();
       if (!b.nom || !b.prenom || !/^\S+@\S+\.\S+$/.test(email) || !b.tel) return err(res, 400, "Champs obligatoires manquants.");
       if (!PW_RE.test(b.password || "")) return err(res, 400, "Mot de passe : 8 caractères minimum, avec majuscule, minuscule et chiffre.");
-      if (!["etudiant", "resident", "pediatre"].includes(b.profession)) return err(res, 400, "Profession invalide.");
+      let prof = b.profession, sp = b.specialite || null; if (prof === "pediatre") { prof = "specialiste"; sp = sp || "pediatrie"; }
+      if (!PROFS.includes(prof)) return err(res, 400, "Profession invalide.");
+      if (["resident", "specialiste"].includes(prof)) { if (!SPECS.includes(sp)) return err(res, 400, "Choisissez votre spécialité."); } else sp = null;
       if (q.userByIdent.get(email, String(b.tel).replace(/\s/g, ""))) return err(res, 409, "Un compte existe déjà avec cet e-mail ou ce téléphone.");
-      const id = randomUUID(); q.addUser.run(id, b.nom, b.prenom, email, String(b.tel), b.profession, hashPw(b.password), ADMINS.includes(email) ? 1 : 0, new Date().toISOString());
+      const id = randomUUID(); q.addUser.run(id, b.nom, b.prenom, email, String(b.tel), prof, sp, hashPw(b.password), ADMINS.includes(email) ? 1 : 0, new Date().toISOString());
       return send(res, 201, { token: sign(id), user: pub(q.userById.get(id)) });
     }
     if (p === "/auth/login" && req.method === "POST") {
@@ -177,13 +238,16 @@ http.createServer(async (req, res) => {
     if (!me) return err(res, 401, "Session expirée, reconnectez-vous.");
     if (p === "/auth/logout") return send(res, 204);
     if (p === "/auth/me" && req.method === "GET") return send(res, 200, pub(me));
-    if (p === "/auth/me" && req.method === "PATCH") { const b = await readJSON(req); q.updUser.run(b.nom ?? me.nom, b.prenom ?? me.prenom, b.tel ?? me.tel, me.id); return send(res, 200, pub(q.userById.get(me.id))); }
+    if (p === "/auth/me" && req.method === "PATCH") { const b = await readJSON(req); let sp = me.specialite || null;
+      if (b.specialite !== undefined && ["resident", "specialiste"].includes(me.profession)) { if (!SPECS.includes(b.specialite)) return err(res, 400, "Spécialité invalide."); sp = b.specialite; }
+      q.updUser.run(b.nom ?? me.nom, b.prenom ?? me.prenom, b.tel ?? me.tel, sp, me.id); return send(res, 200, pub(q.userById.get(me.id))); }
     if (p === "/auth/password" && req.method === "POST") { const b = await readJSON(req);
       if (!checkPw(b.ancien || "", me.hash)) return err(res, 400, "Mot de passe actuel incorrect."); if (!PW_RE.test(b.nouveau || "")) return err(res, 400, "Nouveau mot de passe trop faible.");
       q.setHash.run(hashPw(b.nouveau), me.id); return send(res, 204); }
     if (p === "/auth/supprimer" && req.method === "POST") { const b = await readJSON(req);
       if (!checkPw(b.mot_de_passe || "", me.hash)) return err(res, 400, "Mot de passe incorrect.");
-      for (const t of ["records", "avis_acces", "avis_quota"]) db.prepare(`DELETE FROM ${t} WHERE user_id=?`).run(me.id);
+      for (const t of ["records", "avis_acces", "avis_quota", "annuaire_votes"]) db.prepare(`DELETE FROM ${t} WHERE user_id=?`).run(me.id);
+      db.prepare("UPDATE annuaire SET cree_par=NULL WHERE cree_par=?").run(me.id);
       db.prepare("DELETE FROM users WHERE id=?").run(me.id); return send(res, 204); }
     if (p === "/admin/users") { if (!pub(me).isAdmin) return err(res, 403, "Réservé à l'administrateur."); return send(res, 200, q.allUsers.all().map(pub)); }
 
@@ -218,7 +282,7 @@ http.createServer(async (req, res) => {
     if (m && COLS.has(m[1])) {
       const [, col, rid] = m, id = rid && decodeURIComponent(rid);
       if (req.method === "GET" && !id) { const rows = SHARED_READ.has(col) ? q.listAll.all(col) : q.list.all(col, me.id); return send(res, 200, rows.map(r => JSON.parse(r.data))); }
-      if (col === "evc" && req.method !== "GET" && me.profession !== "pediatre" && !pub(me).isAdmin) return err(res, 403, "Seuls les pédiatres peuvent modifier la banque EVC.");
+      if (col === "evc" && req.method !== "GET" && !["generaliste", "specialiste"].includes(me.profession) && !pub(me).isAdmin) return err(res, 403, "Seuls les médecins peuvent modifier la banque EVC.");
       if (req.method === "PUT" && id) {
         const o = await readJSON(req);
         if (!o || typeof o !== "object" || Array.isArray(o)) return err(res, 400, "Données invalides.");
@@ -233,4 +297,4 @@ http.createServer(async (req, res) => {
     }
     return err(res, 404, "Route inconnue.");
   } catch (e) { console.error(e); return err(res, 500, e.message || "Erreur interne"); }
-}).listen(PORT, () => console.log(`Guide de Pédiatrie — API prête sur http://localhost:${PORT}`));
+}).listen(PORT, () => console.log(`Loktara — API prête sur http://localhost:${PORT}`));
