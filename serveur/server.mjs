@@ -39,14 +39,14 @@ CREATE TABLE IF NOT EXISTS annuaire(id TEXT PRIMARY KEY, type TEXT, nom TEXT, se
   cree_le TEXT, maj_le TEXT, confirme_le TEXT, nb_confirm INTEGER DEFAULT 1, nb_signal INTEGER DEFAULT 0, masque INTEGER DEFAULT 0, cree_par TEXT);
 CREATE TABLE IF NOT EXISTS annuaire_votes(entree TEXT, user_id TEXT, sorte TEXT, motif TEXT, le TEXT, PRIMARY KEY(entree,user_id,sorte));`);
 /* Loktara (v13) : colonnes ajoutées aux bases existantes */
-for (const [t, c] of [["users", "specialite TEXT"], ["avis_acces", "specialite TEXT"], ["avis", "specialite TEXT"], ["avis_reponses", "role TEXT"], ["avis_quota", "n_annu INTEGER DEFAULT 0"]])
+for (const [t, c] of [["users", "specialite TEXT"], ["avis_acces", "specialite TEXT"], ["avis", "specialite TEXT"], ["avis_reponses", "role TEXT"], ["avis_quota", "n_annu INTEGER DEFAULT 0"], ["annuaire", "lat REAL"], ["annuaire", "lng REAL"], ["annuaire", "source TEXT"]])
   try { db.exec(`ALTER TABLE ${t} ADD COLUMN ${c}`); } catch { /* déjà présente */ }
 db.exec(`UPDATE users SET profession='specialiste', specialite=COALESCE(specialite,'pediatrie') WHERE profession='pediatre';
 UPDATE users SET specialite=COALESCE(specialite,'pediatrie') WHERE profession='resident';
 UPDATE avis_acces SET groupe='specialiste', specialite=COALESCE(specialite,'pediatrie') WHERE groupe='pediatre';
 UPDATE avis_acces SET specialite=COALESCE(specialite,'pediatrie') WHERE groupe='resident';
 UPDATE avis SET groupe='specialiste' WHERE groupe='pediatre'; UPDATE avis SET specialite='pediatrie' WHERE specialite IS NULL;`);
-const SPECS = ["pediatrie", "infectiologie", "nephrologie", "pneumologie", "cardiologie", "traumatologie", "chirurgie", "hematologie", "medecine_interne", "anesthesie", "urgences", "rhumatologie", "radiologie", "neurologie", "ophtalmologie", "gyneco_obstetrique", "anatomopathologie"];
+const SPECS = ["pediatrie", "infectiologie", "nephrologie", "pneumologie", "cardiologie", "traumatologie", "chirurgie", "hematologie", "medecine_interne", "anesthesie", "urgences", "rhumatologie", "radiologie", "neurologie", "ophtalmologie", "gyneco_obstetrique", "anatomopathologie", "mpr", "dermatologie", "chirurgie_viscerale"];
 const PROFS = ["etudiant", "resident", "generaliste", "specialiste"];
 const q = {
   userByEmail: db.prepare("SELECT * FROM users WHERE email=?"),
@@ -102,7 +102,7 @@ const avJson = a => ({ id: a.id, groupe: a.groupe, specialite: a.specialite, cre
   reponses: AV.reps.all(a.id).map(r => ({ id: r.id, cree_le: r.cree_le, p: r.ticket_hash.slice(0, 10), par_demandeur: !!r.par_demandeur, role: r.role || null, contenu: JSON.parse(r.contenu) })) });
 const avPurge = () => { AV.purge.run(ago(15 * 864e5)); AV.delReps.run(); };
 const avErr = m => Object.assign(new Error(m), { status: 400 });
-const AN_TYPES = ["imagerie", "laboratoire", "consultation", "pharmacie", "hopital"];
+const AN_TYPES = ["imagerie", "laboratoire", "consultation", "pharmacie", "hopital", "clinique"];
 const AN = {
   all: db.prepare("SELECT * FROM annuaire ORDER BY confirme_le DESC"),
   get: db.prepare("SELECT * FROM annuaire WHERE id=?"),
@@ -115,7 +115,7 @@ const AN = {
 };
 const anJson = (e, me) => { const ok = AN.myVote.get(e.id, me.id, "ok"); return { id: e.id, type: e.type, nom: e.nom, secteur: e.secteur, ville: e.ville, quartier: e.quartier, tel: e.tel, horaires: e.horaires,
   offres: e.offres || "", specialites: JSON.parse(e.specialites || "[]"), prix: e.prix, infos: e.infos, cree_le: e.cree_le, maj_le: e.maj_le, confirme_le: e.confirme_le, nb_confirm: e.nb_confirm,
-  nb_signal: e.nb_signal, masque: !!e.masque, confirme_par_moi: !!ok && ok.le > ago(7 * 864e5), signale_par_moi: !!AN.myVote.get(e.id, me.id, "signal") }; };
+  nb_signal: e.nb_signal, masque: !!e.masque, lat: e.lat ?? null, lng: e.lng ?? null, source: e.source || null, confirme_par_moi: !!ok && ok.le > ago(7 * 864e5), signale_par_moi: !!AN.myVote.get(e.id, me.id, "signal") }; };
 const monAcces = me => { const a = AV.acces.get(me.id) || {}; return { profession: me.profession, specialite: me.specialite || null, statut: a.statut || "aucun", groupe: a.groupe || null, actif: !!avGroupe(me), repondant: avRepondant(me), motif: a.motif || null, demande_le: a.demande_le || null, decide_le: a.decide_le || null, carte: !!a.carte }; };
 function avRpc(name, b, me) {
   const isAdm = pub(me).isAdmin, annuPeut = () => !!avGroupe(me) || isAdm, adm = () => { if (!isAdm) throw Object.assign(new Error("Réservé à l'administrateur"), { status: 403 }); };
@@ -172,6 +172,10 @@ function avRpc(name, b, me) {
       if (id) { const e = AN.get.get(id); if (!e || (e.masque && !isAdm)) throw avErr("Fiche introuvable");
         AN.upd.run(...v, nowIso(), nowIso(), id); db.prepare("DELETE FROM annuaire_votes WHERE entree=? AND sorte='signal'").run(id); }
       else { id = randomUUID(); AN.ins.run(id, ...v, nowIso(), nowIso(), nowIso(), me.id); }
+      const num = k => { const x = String(p[k] ?? "").trim(); return /^-?\d{1,3}(\.\d{1,8})?$/.test(x) ? Number(x) : null; };
+      let la = num("lat"), lo = num("lng"); if (la === null || lo === null || Math.abs(la) > 90 || Math.abs(lo) > 180) { la = null; lo = null; }
+      if (la !== null || "lat" in p) db.prepare("UPDATE annuaire SET lat=?, lng=? WHERE id=?").run(la, lo, id);
+      if (!AN.myVote.get(id, me.id, "ok") && p.id) AN.conf.run(nowIso(), id);
       AN.vote.run(id, me.id, "ok", null, nowIso()); return anJson(AN.get.get(id), me); }
     case "annu_confirmer": { if (!annuPeut()) throw Object.assign(new Error("Seuls les soignants dont l'accès est validé peuvent confirmer"), { status: 403 });
       const e = AN.get.get(String(b.p_id)); if (!e || e.masque) throw avErr("Fiche introuvable");
