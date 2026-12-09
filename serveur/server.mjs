@@ -46,7 +46,7 @@ UPDATE users SET specialite=COALESCE(specialite,'pediatrie') WHERE profession='r
 UPDATE avis_acces SET groupe='specialiste', specialite=COALESCE(specialite,'pediatrie') WHERE groupe='pediatre';
 UPDATE avis_acces SET specialite=COALESCE(specialite,'pediatrie') WHERE groupe='resident';
 UPDATE avis SET groupe='specialiste' WHERE groupe='pediatre'; UPDATE avis SET specialite='pediatrie' WHERE specialite IS NULL;`);
-const SPECS = ["pediatrie", "infectiologie", "nephrologie", "pneumologie", "cardiologie", "traumatologie", "chirurgie", "hematologie", "medecine_interne", "anesthesie", "urgences", "rhumatologie", "radiologie", "neurologie", "ophtalmologie", "gyneco_obstetrique", "anatomopathologie", "mpr", "dermatologie", "chirurgie_viscerale"];
+const SPECS = ["pediatrie", "infectiologie", "nephrologie", "pneumologie", "cardiologie", "traumatologie", "chirurgie", "hematologie", "medecine_interne", "anesthesie", "urgences", "rhumatologie", "radiologie", "neurologie", "ophtalmologie", "gyneco_obstetrique", "anatomopathologie", "mpr", "dermatologie", "chirurgie_viscerale", "endocrinologie", "sante_publique"];
 const PROFS = ["etudiant", "resident", "generaliste", "specialiste"];
 const q = {
   userByEmail: db.prepare("SELECT * FROM users WHERE email=?"),
