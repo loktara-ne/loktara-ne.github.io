@@ -37,7 +37,9 @@ CREATE TABLE IF NOT EXISTS contenus(id TEXT PRIMARY KEY, data TEXT, maj TEXT);
 CREATE TABLE IF NOT EXISTS avis_quota(user_id TEXT, jour TEXT, n_avis INTEGER DEFAULT 0, n_rep INTEGER DEFAULT 0, PRIMARY KEY(user_id,jour));
 CREATE TABLE IF NOT EXISTS annuaire(id TEXT PRIMARY KEY, type TEXT, nom TEXT, secteur TEXT, ville TEXT, quartier TEXT, tel TEXT, horaires TEXT, offres TEXT, specialites TEXT, prix TEXT, infos TEXT,
   cree_le TEXT, maj_le TEXT, confirme_le TEXT, nb_confirm INTEGER DEFAULT 1, nb_signal INTEGER DEFAULT 0, masque INTEGER DEFAULT 0, cree_par TEXT);
-CREATE TABLE IF NOT EXISTS annuaire_votes(entree TEXT, user_id TEXT, sorte TEXT, motif TEXT, le TEXT, PRIMARY KEY(entree,user_id,sorte));`);
+CREATE TABLE IF NOT EXISTS annuaire_votes(entree TEXT, user_id TEXT, sorte TEXT, motif TEXT, le TEXT, PRIMARY KEY(entree,user_id,sorte));
+CREATE TABLE IF NOT EXISTS connexions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, at TEXT, type TEXT, appareil TEXT);
+CREATE INDEX IF NOT EXISTS connexions_user ON connexions(user_id, at);`);
 /* Loktara (v13) : colonnes ajoutées aux bases existantes */
 for (const [t, c] of [["users", "specialite TEXT"], ["avis_acces", "specialite TEXT"], ["avis", "specialite TEXT"], ["avis_reponses", "role TEXT"], ["avis_quota", "n_annu INTEGER DEFAULT 0"], ["annuaire", "lat REAL"], ["annuaire", "lng REAL"], ["annuaire", "source TEXT"]])
   try { db.exec(`ALTER TABLE ${t} ADD COLUMN ${c}`); } catch { /* déjà présente */ }
@@ -256,9 +258,21 @@ http.createServer(async (req, res) => {
       q.setHash.run(hashPw(b.nouveau), me.id); return send(res, 204); }
     if (p === "/auth/supprimer" && req.method === "POST") { const b = await readJSON(req);
       if (!checkPw(b.mot_de_passe || "", me.hash)) return err(res, 400, "Mot de passe incorrect.");
-      for (const t of ["records", "avis_acces", "avis_quota", "annuaire_votes"]) db.prepare(`DELETE FROM ${t} WHERE user_id=?`).run(me.id);
+      for (const t of ["records", "avis_acces", "avis_quota", "annuaire_votes", "connexions"]) db.prepare(`DELETE FROM ${t} WHERE user_id=?`).run(me.id);
       db.prepare("UPDATE annuaire SET cree_par=NULL WHERE cree_par=?").run(me.id);
       db.prepare("DELETE FROM users WHERE id=?").run(me.id); return send(res, 204); }
+    /* Journal des connexions : enregistrement par l'utilisateur, lecture par l'administrateur seulement */
+    if (p === "/connexions" && req.method === "POST") { const b = await readJSON(req);
+      const type = b.type === "connexion" ? "connexion" : "ouverture", app = String(b.appareil || "").slice(0, 40) || null;
+      const der = db.prepare("SELECT at FROM connexions WHERE user_id=? ORDER BY at DESC LIMIT 1").get(me.id);
+      if (!der || Date.now() - Date.parse(der.at) > 60e3) db.prepare("INSERT INTO connexions(user_id,at,type,appareil) VALUES(?,?,?,?)").run(me.id, new Date().toISOString(), type, app);
+      db.prepare("DELETE FROM connexions WHERE at < ?").run(new Date(Date.now() - 365 * 864e5).toISOString()); return send(res, 204); }
+    if (p.startsWith("/admin/connexions")) { if (!pub(me).isAdmin) return err(res, 403, "Réservé à l'administrateur.");
+      const jours = Math.max(1, Math.min(366, +(url.searchParams.get("jours") || 30))), depuis = new Date(Date.now() - jours * 864e5).toISOString();
+      if (p === "/admin/connexions") return send(res, 200, q.allUsers.all().map(u => { const c = db.prepare("SELECT MAX(at) d, COUNT(*) n, SUM(at > ?) np FROM connexions WHERE user_id=?").get(depuis, u.id), a = db.prepare("SELECT appareil FROM connexions WHERE user_id=? ORDER BY at DESC LIMIT 1").get(u.id);
+        return { id: u.id, nom: u.nom, prenom: u.prenom, profession: u.profession, specialite: u.specialite || null, derniere: c.d || null, nb_periode: c.np || 0, nb_total: c.n || 0, appareil: a ? a.appareil : null }; }).sort((x, y) => (y.derniere || "").localeCompare(x.derniere || "")));
+      if (p === "/admin/connexions/jours") return send(res, 200, db.prepare("SELECT substr(at,1,10) jour, COUNT(DISTINCT user_id) utilisateurs, COUNT(*) connexions FROM connexions WHERE at > ? GROUP BY 1 ORDER BY 1").all(depuis));
+      const m = p.match(/^\/admin\/connexions\/([\w-]+)$/); if (m) return send(res, 200, db.prepare("SELECT at, type, appareil FROM connexions WHERE user_id=? ORDER BY at DESC LIMIT 200").all(m[1])); }
     if (p === "/admin/users") { if (!pub(me).isAdmin) return err(res, 403, "Réservé à l'administrateur."); return send(res, 200, q.allUsers.all().map(pub)); }
 
     /* Traduction anglais → français (facultatif) : DEEPL_API_KEY dans l'environnement du serveur */
