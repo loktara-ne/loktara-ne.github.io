@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "io.github.loktarane.iqra",
+      "sha256_cert_fingerprints": ["D8:C2:8A:0B:B3:0A:D8:5E:BB:56:ED:E4:E0:CE:15:B8:3F:1E:EE:DC:47:58:CB:53:96:D3:70:4E:01:3E:5C:2B"]
+    }
+  }
+]

@@ -1,0 +1,2 @@
+# Publie aussi le dossier .well-known (lien de confiance de l’application Android Iqra)
+include: [".well-known"]
