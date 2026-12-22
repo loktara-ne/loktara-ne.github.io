@@ -291,7 +291,7 @@ http.createServer(async (req, res) => {
     }
     /* Contenu pédagogique protégé : lecture pour les connectés, écriture pour l'administrateur */
     if (p === "/contenu/meta" && req.method === "GET") { const r = db.prepare("SELECT data FROM contenus WHERE id='meta'").get(); return send(res, 200, r ? { data: JSON.parse(r.data) } : null); }
-    if (p === "/contenu" && req.method === "GET") { const ids = url.searchParams.get("ids"); return send(res, 200, db.prepare("SELECT id, data FROM contenus").all().map(r => ids ? { id: r.id } : { id: r.id, data: JSON.parse(r.data) })); }
+    if (p === "/contenu" && req.method === "GET") { const ids = url.searchParams.get("ids"), que = url.searchParams.get("in"), choix = que === null ? null : new Set(que.split(",")); return send(res, 200, db.prepare("SELECT id, data FROM contenus").all().filter(r => !choix || choix.has(r.id)).map(r => ids ? { id: r.id } : { id: r.id, data: JSON.parse(r.data) })); }
     const cm = p.match(/^\/contenu\/(.+)$/);
     if (cm && (req.method === "PUT" || req.method === "DELETE")) {
       if (!pub(me).isAdmin) return err(res, 403, "Réservé à l'administrateur.");
