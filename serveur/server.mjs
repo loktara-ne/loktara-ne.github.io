@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS annuaire_votes(entree TEXT, user_id TEXT, sorte TEXT,
 CREATE TABLE IF NOT EXISTS connexions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, at TEXT, type TEXT, appareil TEXT);
 CREATE INDEX IF NOT EXISTS connexions_user ON connexions(user_id, at);`);
 /* Loktara (v13) : colonnes ajoutées aux bases existantes */
-for (const [t, c] of [["users", "specialite TEXT"], ["avis_acces", "specialite TEXT"], ["avis", "specialite TEXT"], ["avis_reponses", "role TEXT"], ["avis_quota", "n_annu INTEGER DEFAULT 0"], ["annuaire", "lat REAL"], ["annuaire", "lng REAL"], ["annuaire", "source TEXT"]])
+for (const [t, c] of [["users", "specialite TEXT"], ["avis_acces", "specialite TEXT"], ["avis", "specialite TEXT"], ["avis_reponses", "role TEXT"], ["avis_quota", "n_annu INTEGER DEFAULT 0"], ["annuaire", "lat REAL"], ["annuaire", "lng REAL"], ["annuaire", "source TEXT"], ["annuaire", "mots TEXT"], ["annuaire", "donne_le TEXT"]])
   try { db.exec(`ALTER TABLE ${t} ADD COLUMN ${c}`); } catch { /* déjà présente */ }
 db.exec(`UPDATE users SET profession='specialiste', specialite=COALESCE(specialite,'pediatrie') WHERE profession='pediatre';
 UPDATE users SET specialite=COALESCE(specialite,'pediatrie') WHERE profession='resident';
@@ -142,11 +142,15 @@ const AV = {
 const avGroupe = me => { const a = AV.acces.get(me.id); return a && a.statut === "actif" && a.groupe === me.profession && (a.specialite || null) === (me.specialite || null) ? a.groupe : !["suspendu", "refuse"].includes((a || {}).statut) && db.prepare("SELECT 1 FROM acces_ancien WHERE user_id=?").get(me.id) ? "generaliste" : null; };
 const avRepondant = me => ["specialiste", "resident"].includes(avGroupe(me)) ? me.specialite : null;
 const avVisible = a => (a.nb_rep === 0 && a.cree_le > ago(7 * 864e5)) || a.cree_le > ago(864e5);
-const avJson = a => ({ id: a.id, groupe: a.groupe, specialite: a.specialite, cree_le: a.cree_le, nb_rep: a.nb_rep, contenu: JSON.parse(a.contenu),
+db.exec("CREATE TABLE IF NOT EXISTS avis_photos(id TEXT PRIMARY KEY, avis_id TEXT, cree_le TEXT, image TEXT)");
+const avPhotos = id => db.prepare("SELECT id FROM avis_photos WHERE avis_id=? ORDER BY cree_le,id").all(id).map(x => x.id);
+const avJson = a => ({ id: a.id, photos: avPhotos(a.id), groupe: a.groupe, specialite: a.specialite, cree_le: a.cree_le, nb_rep: a.nb_rep, contenu: JSON.parse(a.contenu),
   reponses: AV.reps.all(a.id).map(r => ({ id: r.id, cree_le: r.cree_le, p: r.ticket_hash.slice(0, 10), par_demandeur: !!r.par_demandeur, role: r.role || null, contenu: JSON.parse(r.contenu) })) });
-const avPurge = () => { AV.purge.run(ago(15 * 864e5)); AV.delReps.run(); };
+const avPurge = () => { AV.purge.run(ago(15 * 864e5)); AV.delReps.run(); db.prepare("DELETE FROM avis_photos WHERE cree_le<? OR avis_id NOT IN (SELECT id FROM avis)").run(ago(8 * 864e5)); };
 const avErr = m => Object.assign(new Error(m), { status: 400 });
-const AN_TYPES = ["imagerie", "laboratoire", "consultation", "pharmacie", "hopital", "clinique", "centre", "maternite", "dentiste", "special"];
+const AN_TYPES = ["imagerie", "laboratoire", "consultation", "pharmacie", "hopital", "clinique", "centre", "maternite", "dentiste", "special", "medecin"];
+/* Les mots de la question restent avec la fiche (supabase_v30.sql) */
+const anMots = (a, t) => [...new Set((String(a || "") + " " + t).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().split(/[^a-z]+/).filter(w => w.length > 2 && w.length < 31))].slice(0, 60).join(" ").slice(0, 600);
 const AN = {
   all: db.prepare("SELECT * FROM annuaire ORDER BY confirme_le DESC"),
   get: db.prepare("SELECT * FROM annuaire WHERE id=?"),
@@ -159,7 +163,7 @@ const AN = {
 };
 const anJson = (e, me) => { const ok = AN.myVote.get(e.id, me.id, "ok"); return { id: e.id, type: e.type, nom: e.nom, secteur: e.secteur, ville: e.ville, quartier: e.quartier, tel: e.tel, horaires: e.horaires,
   offres: e.offres || "", specialites: JSON.parse(e.specialites || "[]"), prix: e.prix, infos: e.infos, cree_le: e.cree_le, maj_le: e.maj_le, confirme_le: e.confirme_le, nb_confirm: e.nb_confirm,
-  nb_signal: e.nb_signal, masque: !!e.masque, lat: e.lat ?? null, lng: e.lng ?? null, source: e.source || null, confirme_par_moi: !!ok && ok.le > ago(7 * 864e5), signale_par_moi: !!AN.myVote.get(e.id, me.id, "signal") }; };
+  nb_signal: e.nb_signal, masque: !!e.masque, lat: e.lat ?? null, lng: e.lng ?? null, source: e.source || null, mots: e.mots || null, donne_le: e.donne_le || null, confirme_par_moi: !!ok && ok.le > ago(7 * 864e5), signale_par_moi: !!AN.myVote.get(e.id, me.id, "signal") }; };
 /* Ce que voit le public : ni notes entre soignants, ni prix, ni signalements, ni numéro d'un cabinet ajouté par un soignant */
 const anPublic = e => ({ id: e.id, type: e.type, nom: e.nom, secteur: e.secteur, ville: e.ville, quartier: e.quartier, tel: e.type === "consultation" && !e.source ? null : e.tel, horaires: e.horaires,
   offres: e.offres || "", specialites: JSON.parse(e.specialites || "[]"), confirme_le: e.confirme_le, nb_confirm: e.nb_confirm, lat: e.lat ?? null, lng: e.lng ?? null, source: e.source || null });
@@ -202,15 +206,24 @@ function avRpc(name, b, me) {
       if (AV.quota.get(me.id, nowIso().slice(0, 10), 0, 1, 0).n_rep > 200) throw avErr("Limite de réponses du jour atteinte");
       AV.insRep.run(b.p_id, a.id, nowIso(), th, dem ? 1 : 0, dem ? "demandeur" : avGroupe(me), t); AV.incRep.run(dem ? 0 : 1, nowIso(), a.id); return avJson(AV.get.get(a.id)); }
     case "avis_mes": return (Array.isArray(b.p_items) ? b.p_items.slice(0, 300) : []).map(x => { const a = x && AV.get.get(String(x.id)); return a && a.ticket_hash === H(x.ticket) ? avJson(a) : null; }).filter(Boolean);
-    case "avis_supprimer": AV.del.run(String(b.p_id), H(b.p_ticket)); AV.delReps.run(); return null;
+    case "avis_supprimer": AV.del.run(String(b.p_id), H(b.p_ticket)); avPurge(); return null;
+    case "avis_photo_pret": return !!avGroupe(me);
+    case "avis_photo_ajouter": { need(); const a = AV.get.get(String(b.p_avis)), im = String(b.p_image || ""); if (!a || a.ticket_hash !== H(b.p_ticket) || !avVisible(a)) throw avErr("Cette demande n'est plus ouverte");
+      if (avPhotos(a.id).length >= 4) throw avErr("4 photos au plus par demande"); if (!/^ph-[a-z0-9]{10,40}$/.test(b.p_id || "")) throw avErr("Identifiant invalide");
+      if (im.length > 1e6 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(im)) throw avErr("Photo invalide ou trop lourde");
+      db.prepare("INSERT INTO avis_photos(id,avis_id,cree_le,image) VALUES(?,?,?,?)").run(b.p_id, a.id, nowIso(), im); return avJson(a); }
+    case "avis_photo_lire": { const f = db.prepare("SELECT * FROM avis_photos WHERE id=?").get(String(b.p_id)); if (!f) throw avErr("Photo effacée"); const a = AV.get.get(f.avis_id);
+      if ((b.p_ticket && a.ticket_hash === H(b.p_ticket)) || (a.specialite === avRepondant(me) && avVisible(a))) return f.image; throw avErr("Photo réservée aux spécialistes sollicités"); }
+    case "avis_photo_retirer": { const f = db.prepare("SELECT * FROM avis_photos WHERE id=?").get(String(b.p_id)), a = f && AV.get.get(f.avis_id); if (a && a.ticket_hash === H(b.p_ticket)) db.prepare("DELETE FROM avis_photos WHERE id=?").run(f.id); return null; }
     /* ----- « Où trouver ? » (mêmes règles que supabase_v13.sql) ----- */
-    case "annu_liste": return { peut: annuPeut(), entrees: AN.all.all().filter(e => !e.masque || isAdm).slice(0, 3000).map(e => anJson(e, me)) };
+    case "annu_liste": return { peut: annuPeut(), entrees: AN.all.all().filter(e => (!e.masque && (e.type !== "medecin" || soignantOk(me))) || isAdm).slice(0, 3000).map(e => anJson(e, me)) };
     case "annu_enregistrer": { if (!annuPeut()) throw Object.assign(new Error("Seuls les soignants dont l'accès est validé peuvent compléter l'annuaire"), { status: 403 });
       const p = b.p && typeof b.p === "object" && !Array.isArray(b.p) ? b.p : null; if (!p) throw avErr("Fiche invalide");
       const T = (k, n) => { const v = String(p[k] ?? "").trim(); return v ? v.slice(0, n) : null; };
       const type = T("type", 20), nom = T("nom", 120), ville = T("ville", 60);
       if (!type || !nom || !ville) throw avErr("Type, nom et ville sont obligatoires");
       if (!AN_TYPES.includes(type)) throw avErr("Type invalide"); if (nom.length < 2 || ville.length < 2) throw avErr("Nom ou ville trop court");
+      if (type === "medecin") { if (String(p.tel || "").replace(/\D/g, "").length < 8) throw avErr("Indiquez le numéro professionnel du médecin"); if (p.accord !== "oui") throw avErr("Confirmez que ce médecin accepte que les soignants aient son numéro"); }
       const secteur = T("secteur", 20); if (secteur && !["public", "prive", "confessionnel"].includes(secteur)) throw avErr("Secteur invalide");
       if (AV.quota.get(me.id, nowIso().slice(0, 10), 0, 0, 1).n_annu > 40) throw avErr("Limite de 40 enregistrements par jour atteinte");
       const sps = JSON.stringify([...new Set((Array.isArray(p.specialites) ? p.specialites : []).filter(x => SPECS.includes(x)))]);
@@ -228,8 +241,8 @@ function avRpc(name, b, me) {
       const e = AN.get.get(String(b.p_id)); if (!e || e.masque) throw avErr("Fiche introuvable");
       const v = AN.myVote.get(e.id, me.id, "ok"); if (!v || v.le < ago(7 * 864e5)) { AN.vote.run(e.id, me.id, "ok", null, nowIso()); AN.conf.run(nowIso(), e.id); }
       return anJson(AN.get.get(e.id), me); }
-    case "annu_signaler": { const e = AN.get.get(String(b.p_id)); if (!e || e.masque) throw avErr("Fiche introuvable");
-      if (!AN.myVote.get(e.id, me.id, "signal")) { AN.vote.run(e.id, me.id, "signal", String(b.p_motif || "").slice(0, 200) || null, nowIso()); AN.sig.run(e.id); }
+    case "annu_signaler": { const e = AN.get.get(String(b.p_id)); if (!e || e.masque || (e.type === "medecin" && !soignantOk(me))) throw avErr("Fiche introuvable");
+      if (!AN.myVote.get(e.id, me.id, "signal")) { AN.vote.run(e.id, me.id, "signal", String(b.p_motif || "").slice(0, 200) || null, nowIso()); AN.sig.run(e.id); if (e.type === "medecin" && /^Ce médecin ne veut plus/.test(b.p_motif || "")) db.prepare("UPDATE annuaire SET masque=1 WHERE id=?").run(e.id); }
       return anJson(AN.get.get(e.id), me); }
     case "annu_admin": adm(); return AN.all.all().filter(e => e.masque || e.nb_signal > 0).sort((x, y) => y.masque - x.masque || y.nb_signal - x.nb_signal)
       .map(e => ({ ...anJson(e, me), motifs: db.prepare("SELECT motif FROM annuaire_votes WHERE entree=? AND sorte='signal' AND motif IS NOT NULL").all(e.id).map(r => r.motif) }));
@@ -240,7 +253,7 @@ function avRpc(name, b, me) {
       else throw avErr("Action inconnue"); return null; }
   }
   if (name === "soignant_etat") return soignantEtat(me);
-  if (["dem_liste", "dem_publier", "dem_repondre"].includes(name) && !soignantOk(me)) throw Object.assign(new Error("Réservé aux soignants vérifiés"), { status: 403 });
+  if (["dem_liste", "dem_publier", "dem_repondre", "dem_numero"].includes(name) && !soignantOk(me)) throw Object.assign(new Error("Réservé aux soignants vérifiés"), { status: 403 });
   if (name.startsWith("trf_")) return trfRpc(name, b, me);
   if (name.startsWith("dem_")) return demRpc(name, b, me, isAdm, adm);
   throw Object.assign(new Error("Fonction inconnue"), { status: 404 });
@@ -261,7 +274,16 @@ function demRpc(name, b, me, isAdm, adm) {
       if (!x && !li) throw avErr("Écrivez votre réponse ou choisissez un lieu"); x = x || "Voir ce lieu";
       if (dmQuota(me, "n_drep") > 60) throw avErr("Limite de réponses du jour atteinte");
       db.prepare("INSERT INTO demandes_reponses(id,demande_id,cree_le,ticket_hash,par_demandeur,verifie,texte,lieu) VALUES(?,?,?,?,?,?,?,?)").run(b.p_id, d.id, nowIso(), th, dem ? 1 : 0, (AV.acces.get(me.id) || {}).statut === "actif" ? 1 : 0, x, li);
+      if (li && !dem) db.prepare("UPDATE annuaire SET mots=?, donne_le=? WHERE id=?").run(anMots(l.mots, d.texte), nowIso(), li);
       if (!dem) db.prepare("UPDATE demandes SET nb_rep=nb_rep+1 WHERE id=?").run(d.id); return dmJson(dmGet(d.id), isAdm); }
+    case "dem_numero": { const f = b.p_fiche || {}, d = dmGet(b.p_demande), T = (k, n) => String(f[k] ?? "").trim().slice(0, n), t = T("type", 20), nm = T("nom", 120), tl = T("tel", 40), vi = T("ville", 60) || (d && d.ville), qu = T("quartier", 80) || null;
+      if (!d || d.masque || d.cree_le <= ago(7 * 864e5)) throw avErr("Demande introuvable ou expirée"); if (!AN_TYPES.includes(t)) throw avErr("Choisissez un médecin ou un type de structure"); if (nm.length < 2) throw avErr("Écrivez le nom");
+      const c8 = x => x.replace(/\D/g, "").slice(-8), ch = c8(tl.split("/")[0]); if (ch.length < 8) throw avErr("Écrivez un numéro complet"); if (t === "medecin" && f.accord !== "oui") throw avErr("Confirmez que ce médecin accepte que les soignants aient son numéro");
+      const sps = (Array.isArray(f.specialites) ? f.specialites : []).filter(x => SPECS.includes(x));
+      let e = AN.all.all().find(a => !a.masque && (a.type === "medecin") === (t === "medecin") && (String(a.tel || "").split("/").some(n => c8(n) === ch) || (a.nom.trim().toLowerCase() === nm.toLowerCase() && a.ville.toLowerCase() === vi.toLowerCase())));
+      if (e) db.prepare("UPDATE annuaire SET specialites=?, quartier=COALESCE(quartier,?), tel=?, confirme_le=? WHERE id=?").run(JSON.stringify([...new Set([...JSON.parse(e.specialites || "[]"), ...sps])]), qu, !e.tel ? tl : e.tel.replace(/\D/g, "").includes(ch) || (e.tel + " / " + tl).length > 40 ? e.tel : e.tel + " / " + tl, nowIso(), e.id);
+      else { e = { id: randomUUID() }; AN.ins.run(e.id, t, nm, null, vi, qu, tl, null, "", JSON.stringify(sps), null, null, nowIso(), nowIso(), nowIso(), null); if (!["medecin", "consultation"].includes(t)) db.prepare("UPDATE annuaire SET source=? WHERE id=?").run("Donné par un soignant (" + nowIso().slice(5, 7) + "/" + nowIso().slice(0, 4) + ")", e.id); }
+      const r = demRpc("dem_repondre", { p_id: b.p_id, p_demande: d.id, p_texte: b.p_texte || "", p_lieu: e.id, p_ticket: b.p_ticket }, me, isAdm, adm); return { demande: r, fiche: anJson(AN.get.get(e.id), me) }; }
     case "dem_mes": return (Array.isArray(b.p_items) ? b.p_items.slice(0, 200) : []).map(x => { const d = x && dmGet(x.id); return d && d.ticket_hash === H(x.ticket) ? dmJson(d, isAdm) : null; }).filter(Boolean);
     case "dem_clore": { const d = dmGet(b.p_id); if (d && d.ticket_hash === H(b.p_ticket)) { if (b.p_supprimer) { db.prepare("DELETE FROM demandes WHERE id=?").run(d.id); db.prepare("DELETE FROM demandes_reponses WHERE demande_id=?").run(d.id); } else db.prepare("UPDATE demandes SET resolu=1 WHERE id=?").run(d.id); } return null; }
     case "dem_signaler": { const c = String(b.p_cible), d = dmGet(c) || dmGet((db.prepare("SELECT demande_id FROM demandes_reponses WHERE id=?").get(c) || {}).demande_id); if (!d) throw avErr("Message introuvable");
@@ -323,7 +345,7 @@ http.createServer(async (req, res) => {
 
     /* Annuaire public, sans compte (mêmes règles que supabase_v24.sql) */
     if (p === "/avis/rpc/annu_public" && req.method === "POST")
-      return send(res, 200, { peut: false, entrees: AN.all.all().filter(e => !e.masque).slice(0, 3000).map(anPublic) });
+      return send(res, 200, { peut: false, entrees: AN.all.all().filter(e => !e.masque && e.type !== "medecin").slice(0, 3000).map(anPublic) });
 
     /* Routes protégées */
     const uid = verify((req.headers.authorization || "").replace(/^Bearer /, ""));
