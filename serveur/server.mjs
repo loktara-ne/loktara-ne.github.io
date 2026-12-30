@@ -132,7 +132,7 @@ const AV = {
   reps: db.prepare("SELECT * FROM avis_reponses WHERE avis_id=? ORDER BY cree_le"),
   insRep: db.prepare("INSERT INTO avis_reponses(id,avis_id,cree_le,ticket_hash,par_demandeur,role,contenu) VALUES(?,?,?,?,?,?,?)"),
   incRep: db.prepare("UPDATE avis SET nb_rep=nb_rep+?, derniere_rep=? WHERE id=?"),
-  groupe: db.prepare("SELECT * FROM avis WHERE specialite=? ORDER BY cree_le DESC LIMIT 400"),
+  tous: db.prepare("SELECT * FROM avis ORDER BY cree_le DESC LIMIT 400"),
   recent: db.prepare("SELECT * FROM avis WHERE cree_le>? ORDER BY cree_le DESC"),
   del: db.prepare("DELETE FROM avis WHERE id=? AND ticket_hash=?"),
   delReps: db.prepare("DELETE FROM avis_reponses WHERE avis_id NOT IN (SELECT id FROM avis)"),
@@ -191,17 +191,17 @@ function avRpc(name, b, me) {
     case "avis_admin_decider": { adm(); if (!["actif", "refuse", "suspendu"].includes(b.p_statut)) throw avErr("Statut invalide"); const u = q.userById.get(b.p_user); if (!u) throw avErr("Utilisateur introuvable");
       AV.upAcces.run(u.id, u.profession, u.specialite || null, b.p_statut, null, null, null, nowIso(), String(b.p_motif || "").slice(0, 300)); return null; }
     case "avis_admin_avis": adm(); return AV.recent.all(ago(864e5)).map(avJson);
-    case "avis_liste": { need(); avPurge(); const sp = avRepondant(me); return sp ? AV.groupe.all(sp).filter(avVisible).slice(0, 150).map(avJson) : []; }
-    case "avis_publier": { const g = need(); if (!SPECS.includes(b.p_specialite)) throw avErr("Choisissez la spécialité sollicitée"); if (String(b.p_ticket || "").length < 32) throw avErr("Ticket invalide"); if (!/^av-[a-z0-9]{10,40}$/.test(b.p_id || "")) throw avErr("Identifiant invalide");
+    case "avis_liste": { need(); avPurge(); const sp = avRepondant(me); return AV.tous.all().filter(avVisible).sort((x, y) => (!!sp && y.specialite === sp) - (!!sp && x.specialite === sp)).slice(0, 150).map(avJson); }
+    case "avis_publier": { const g = need(); if (b.p_specialite && !SPECS.includes(b.p_specialite)) throw avErr("Spécialité inconnue"); if (String(b.p_ticket || "").length < 32) throw avErr("Ticket invalide"); if (!/^av-[a-z0-9]{10,40}$/.test(b.p_id || "")) throw avErr("Identifiant invalide");
       const t = okContenu(b.p_contenu); if (Buffer.byteLength(t) >= 40000) throw avErr("Avis trop long");
       if (AV.quota.get(me.id, nowIso().slice(0, 10), 1, 0, 0).n_avis > 20) throw avErr("Limite de 20 demandes par jour atteinte");
-      avPurge(); AV.ins.run(b.p_id, g, b.p_specialite, nowIso(), H(b.p_ticket), t); return avJson(AV.get.get(b.p_id)); }
+      avPurge(); AV.ins.run(b.p_id, g, b.p_specialite || null, nowIso(), H(b.p_ticket), t); return avJson(AV.get.get(b.p_id)); }
     case "avis_repondre": { if (String(b.p_ticket || "").length < 32) throw avErr("Ticket invalide"); if (!/^rp-[a-z0-9]{10,40}$/.test(b.p_id || "")) throw avErr("Identifiant invalide");
       const a = AV.get.get(b.p_avis); if (!a) throw avErr("Avis introuvable ou expiré"); const th = H(b.p_ticket), dem = a.ticket_hash === th, sp = avRepondant(me);
-      if (!dem && (!sp || sp !== a.specialite || !avVisible(a))) throw avErr("Avis introuvable ou expiré");
+      if (!dem && (!avGroupe(me) || !avVisible(a))) throw avErr("Avis introuvable ou expiré");
       const t = okContenu(b.p_contenu); if (Buffer.byteLength(t) >= 20000) throw avErr("Réponse trop longue");
       if (AV.quota.get(me.id, nowIso().slice(0, 10), 0, 1, 0).n_rep > 200) throw avErr("Limite de réponses du jour atteinte");
-      AV.insRep.run(b.p_id, a.id, nowIso(), th, dem ? 1 : 0, dem ? "demandeur" : avGroupe(me), t); AV.incRep.run(dem ? 0 : 1, nowIso(), a.id); return avJson(AV.get.get(a.id)); }
+      AV.insRep.run(b.p_id, a.id, nowIso(), th, dem ? 1 : 0, dem ? "demandeur" : sp && sp === a.specialite ? avGroupe(me) : "generaliste", t); AV.incRep.run(dem ? 0 : 1, nowIso(), a.id); return avJson(AV.get.get(a.id)); }
     case "avis_mes": return (Array.isArray(b.p_items) ? b.p_items.slice(0, 300) : []).map(x => { const a = x && AV.get.get(String(x.id)); return a && a.ticket_hash === H(x.ticket) ? avJson(a) : null; }).filter(Boolean);
     case "avis_supprimer": AV.del.run(String(b.p_id), H(b.p_ticket)); avPurge(); return null;
     case "avis_photo_pret": return !!avGroupe(me);
@@ -210,7 +210,7 @@ function avRpc(name, b, me) {
       if (im.length > 1e6 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(im)) throw avErr("Photo invalide ou trop lourde");
       db.prepare("INSERT INTO avis_photos(id,avis_id,cree_le,image) VALUES(?,?,?,?)").run(b.p_id, a.id, nowIso(), im); return avJson(a); }
     case "avis_photo_lire": { const f = db.prepare("SELECT * FROM avis_photos WHERE id=?").get(String(b.p_id)); if (!f) throw avErr("Photo effacée"); const a = AV.get.get(f.avis_id);
-      if ((b.p_ticket && a.ticket_hash === H(b.p_ticket)) || (a.specialite === avRepondant(me) && avVisible(a))) return f.image; throw avErr("Photo réservée aux spécialistes sollicités"); }
+      if ((b.p_ticket && a.ticket_hash === H(b.p_ticket)) || (avGroupe(me) && avVisible(a))) return f.image; throw avErr("Photo réservée aux soignants vérifiés"); }
     case "avis_photo_retirer": { const f = db.prepare("SELECT * FROM avis_photos WHERE id=?").get(String(b.p_id)), a = f && AV.get.get(f.avis_id); if (a && a.ticket_hash === H(b.p_ticket)) db.prepare("DELETE FROM avis_photos WHERE id=?").run(f.id); return null; }
     /* ----- « Où trouver ? » (mêmes règles que supabase_v13.sql) ----- */
     case "annu_liste": if (!soignantOk(me)) throw Object.assign(new Error("Réservé aux soignants vérifiés"), { status: 403 }); return { peut: annuPeut(), entrees: AN.all.all().filter(e => (!e.masque && (e.type !== "medecin" || soignantOk(me))) || isAdm).slice(0, 3000).map(e => anJson(e, me)) };
