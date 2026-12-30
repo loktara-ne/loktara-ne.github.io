@@ -84,6 +84,28 @@ const soignantEtat = me => { const a = AV.acces.get(me.id) || {}; return { ok: s
   attente: pub(me).isAdmin ? db.prepare("SELECT COUNT(*) n FROM avis_acces WHERE statut='attente'").get().n : null }; };
 
 /* ===== DEMANDES ENTRE SOIGNANTS (mêmes règles que supabase_v25.sql) : aucun identifiant d'utilisateur ===== */
+db.exec("CREATE TABLE IF NOT EXISTS transferts(id TEXT PRIMARY KEY, de TEXT, cree_le TEXT, expire_le TEXT, contenu TEXT, ouvert_par TEXT, ouvert_le TEXT)");
+/* Dossier transmis à un collègue : déjà chiffré par l'expéditeur, effacé au bout de 7 jours */
+function trfRpc(name, b, me) {
+  if (["trf_creer", "trf_lire"].includes(name) && !soignantOk(me)) throw avErr("Réservé aux soignants vérifiés");
+  const now = new Date().toISOString(), nom = id => { const u = db.prepare("SELECT prenom,nom FROM users WHERE id=?").get(id); return u ? (u.prenom + " " + u.nom).trim() : ""; };
+  db.prepare("DELETE FROM transferts WHERE expire_le < ?").run(now);
+  switch (name) {
+    case "trf_creer": { const id = String(b.p_id || ""), c = String(b.p_contenu || ""), ex = new Date(Date.now() + 7 * 864e5).toISOString();
+      if (!/^[a-z0-9]{24}$/.test(id) || c.length < 40) throw avErr("Envoi incomplet");
+      if (c.length > 6e6) throw avErr("Dossier trop lourd : choisissez moins de documents");
+      if (db.prepare("SELECT COUNT(*) n FROM transferts WHERE de=?").get(me.id).n >= 20) throw avErr("Vous avez déjà 20 envois en cours. Annulez-en un, ou attendez leur fin.");
+      db.prepare("INSERT INTO transferts(id,de,cree_le,expire_le,contenu) VALUES(?,?,?,?,?)").run(id, me.id, now, ex, c); return { id, expire: ex }; }
+    case "trf_lire": { const t = db.prepare("SELECT * FROM transferts WHERE id=?").get(String(b.p_id || ""));
+      if (!t) throw avErr("Ce dossier n'est plus disponible : il a expiré ou il a été annulé");
+      if (t.de !== me.id) { if (t.ouvert_par && t.ouvert_par !== me.id) throw avErr("Ce dossier a déjà été ouvert par un autre soignant. Demandez un nouvel envoi.");
+        if (!t.ouvert_le) db.prepare("UPDATE transferts SET ouvert_par=?, ouvert_le=? WHERE id=?").run(me.id, now, t.id); }
+      return { contenu: t.contenu, cree: t.cree_le, expire: t.expire_le, de: nom(t.de), moi: t.de === me.id }; }
+    case "trf_mes": return db.prepare("SELECT * FROM transferts WHERE de=? ORDER BY cree_le DESC").all(me.id).map(t => ({ id: t.id, cree: t.cree_le, expire: t.expire_le, ouvert: t.ouvert_le, par: t.ouvert_le ? nom(t.ouvert_par) || "un soignant" : null }));
+    case "trf_annuler": db.prepare("DELETE FROM transferts WHERE id=? AND de=?").run(String(b.p_id || ""), me.id); return null;
+  }
+  throw Object.assign(new Error("Fonction inconnue"), { status: 404 });
+}
 db.exec(`CREATE TABLE IF NOT EXISTS demandes(id TEXT PRIMARY KEY, cree_le TEXT, ticket_hash TEXT, cat TEXT, ville TEXT, texte TEXT, nb_rep INTEGER DEFAULT 0, nb_signal INTEGER DEFAULT 0, masque INTEGER DEFAULT 0, resolu INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS demandes_reponses(id TEXT PRIMARY KEY, demande_id TEXT, cree_le TEXT, ticket_hash TEXT, par_demandeur INTEGER, verifie INTEGER, texte TEXT, lieu TEXT, nb_signal INTEGER DEFAULT 0, masque INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS demandes_signal(demande_id TEXT, cible TEXT, qui TEXT, PRIMARY KEY(cible,qui));`);
@@ -219,6 +241,7 @@ function avRpc(name, b, me) {
   }
   if (name === "soignant_etat") return soignantEtat(me);
   if (["dem_liste", "dem_publier", "dem_repondre"].includes(name) && !soignantOk(me)) throw Object.assign(new Error("Réservé aux soignants vérifiés"), { status: 403 });
+  if (name.startsWith("trf_")) return trfRpc(name, b, me);
   if (name.startsWith("dem_")) return demRpc(name, b, me, isAdm, adm);
   throw Object.assign(new Error("Fonction inconnue"), { status: 404 });
 }

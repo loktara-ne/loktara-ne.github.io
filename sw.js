@@ -1,9 +1,9 @@
 /* Guide de Pédiatrie — cache pour un chargement rapide et l'accès hors ligne */
-const V="gp-20261229235054";
-const CORE=["./","index.html","a.js?v=20261229235054","data/croissance.json","manifest.json","icon-168.webp","icon-192.png","apple-touch-icon.png","favicon-32.png","config.js","vendor/supabase.js","fonts/manrope-latin-wght-normal.woff2","fonts/sora-latin-wght-normal.woff2"];
+const V="gp-20261230102016";
+const CORE=["./","index.html","a.js?v=20261230102016","data/croissance.json","manifest.json","icon-168.webp","icon-192.png","apple-touch-icon.png","favicon-32.png","config.js","vendor/supabase.js","fonts/manrope-latin-wght-normal.woff2","fonts/sora-latin-wght-normal.woff2"];
 /* Empreintes des fichiers (écrites à la construction) : ce qui n'a pas changé est repris de l'ancienne copie, sans téléchargement */
 const S={"data/croissance.json":"32e65055ba","icon-168.webp":"d57bc991a7","icon-192.png":"c6bdc8bc82","apple-touch-icon.png":"623d39195c","favicon-32.png":"aee2e6e669","vendor/supabase.js":"8816af04d9","fonts/manrope-latin-wght-normal.woff2":"a30ddcd349","fonts/sora-latin-wght-normal.woff2":"fa26406eed"};
-const M=["mods/affiche.js?v=bbcdf3792b","mods/analyse.js?v=fb7688c4a2","mods/avis.js?v=011227f9c5","mods/cames.js?v=57e3288ed2","mods/diag.js?v=0f51c517ca","mods/garde.js?v=79045f8874","mods/install.js?v=6fb462baee","mods/notes.js?v=aaf36aa6b1","mods/pres.js?v=09c7dd9437","mods/pro.js?v=f455bc9ff7","mods/sante.js?v=808f788a77","mods/trouver.js?v=89f221ca5c"];
+const M=["mods/affiche.js?v=bbcdf3792b","mods/analyse.js?v=fb7688c4a2","mods/avis.js?v=011227f9c5","mods/cames.js?v=57e3288ed2","mods/diag.js?v=0f51c517ca","mods/dossier.js?v=bee81c03a5","mods/garde.js?v=79045f8874","mods/install.js?v=6fb462baee","mods/notes.js?v=aaf36aa6b1","mods/pres.js?v=09c7dd9437","mods/pro.js?v=f455bc9ff7","mods/sante.js?v=808f788a77","mods/trouver.js?v=d23bc15e3d"];
 async function anciennes(){for(const k of await caches.keys()){if(k===V)continue;const m=await(await caches.open(k)).match("__empreintes");if(m)try{return await m.json()}catch(x){}}return {}}
 async function installer(){const c=await caches.open(V),old=await anciennes();
  await Promise.all(CORE.map(async u=>{let m=null;if(u.startsWith("a.js")||(S[u]&&old[u]===S[u]))m=await caches.match(u);
