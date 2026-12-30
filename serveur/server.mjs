@@ -164,9 +164,6 @@ const AN = {
 const anJson = (e, me) => { const ok = AN.myVote.get(e.id, me.id, "ok"); return { id: e.id, type: e.type, nom: e.nom, secteur: e.secteur, ville: e.ville, quartier: e.quartier, tel: e.tel, horaires: e.horaires,
   offres: e.offres || "", specialites: JSON.parse(e.specialites || "[]"), prix: e.prix, infos: e.infos, cree_le: e.cree_le, maj_le: e.maj_le, confirme_le: e.confirme_le, nb_confirm: e.nb_confirm,
   nb_signal: e.nb_signal, masque: !!e.masque, lat: e.lat ?? null, lng: e.lng ?? null, source: e.source || null, mots: e.mots || null, donne_le: e.donne_le || null, confirme_par_moi: !!ok && ok.le > ago(7 * 864e5), signale_par_moi: !!AN.myVote.get(e.id, me.id, "signal") }; };
-/* Ce que voit le public : ni notes entre soignants, ni prix, ni signalements, ni numéro d'un cabinet ajouté par un soignant */
-const anPublic = e => ({ id: e.id, type: e.type, nom: e.nom, secteur: e.secteur, ville: e.ville, quartier: e.quartier, tel: e.type === "consultation" && !e.source ? null : e.tel, horaires: e.horaires,
-  offres: e.offres || "", specialites: JSON.parse(e.specialites || "[]"), confirme_le: e.confirme_le, nb_confirm: e.nb_confirm, lat: e.lat ?? null, lng: e.lng ?? null, source: e.source || null });
 const monAcces = me => { const a = AV.acces.get(me.id) || {}; return { profession: me.profession, specialite: me.specialite || null, statut: a.statut || "aucun", groupe: a.groupe || null, actif: !!avGroupe(me), repondant: avRepondant(me), motif: a.motif || null, demande_le: a.demande_le || null, decide_le: a.decide_le || null, carte: !!a.carte }; };
 function avRpc(name, b, me) {
   const isAdm = pub(me).isAdmin, annuPeut = () => !!avGroupe(me) || isAdm, adm = () => { if (!isAdm) throw Object.assign(new Error("Réservé à l'administrateur"), { status: 403 }); };
@@ -216,7 +213,7 @@ function avRpc(name, b, me) {
       if ((b.p_ticket && a.ticket_hash === H(b.p_ticket)) || (a.specialite === avRepondant(me) && avVisible(a))) return f.image; throw avErr("Photo réservée aux spécialistes sollicités"); }
     case "avis_photo_retirer": { const f = db.prepare("SELECT * FROM avis_photos WHERE id=?").get(String(b.p_id)), a = f && AV.get.get(f.avis_id); if (a && a.ticket_hash === H(b.p_ticket)) db.prepare("DELETE FROM avis_photos WHERE id=?").run(f.id); return null; }
     /* ----- « Où trouver ? » (mêmes règles que supabase_v13.sql) ----- */
-    case "annu_liste": return { peut: annuPeut(), entrees: AN.all.all().filter(e => (!e.masque && (e.type !== "medecin" || soignantOk(me))) || isAdm).slice(0, 3000).map(e => anJson(e, me)) };
+    case "annu_liste": if (!soignantOk(me)) throw Object.assign(new Error("Réservé aux soignants vérifiés"), { status: 403 }); return { peut: annuPeut(), entrees: AN.all.all().filter(e => (!e.masque && (e.type !== "medecin" || soignantOk(me))) || isAdm).slice(0, 3000).map(e => anJson(e, me)) };
     case "annu_enregistrer": { if (!annuPeut()) throw Object.assign(new Error("Seuls les soignants dont l'accès est validé peuvent compléter l'annuaire"), { status: 403 });
       const p = b.p && typeof b.p === "object" && !Array.isArray(b.p) ? b.p : null; if (!p) throw avErr("Fiche invalide");
       const T = (k, n) => { const v = String(p[k] ?? "").trim(); return v ? v.slice(0, n) : null; };
@@ -241,7 +238,7 @@ function avRpc(name, b, me) {
       const e = AN.get.get(String(b.p_id)); if (!e || e.masque) throw avErr("Fiche introuvable");
       const v = AN.myVote.get(e.id, me.id, "ok"); if (!v || v.le < ago(7 * 864e5)) { AN.vote.run(e.id, me.id, "ok", null, nowIso()); AN.conf.run(nowIso(), e.id); }
       return anJson(AN.get.get(e.id), me); }
-    case "annu_signaler": { const e = AN.get.get(String(b.p_id)); if (!e || e.masque || (e.type === "medecin" && !soignantOk(me))) throw avErr("Fiche introuvable");
+    case "annu_signaler": { const e = AN.get.get(String(b.p_id)); if (!soignantOk(me)) throw Object.assign(new Error("Réservé aux soignants vérifiés"), { status: 403 }); if (!e || e.masque) throw avErr("Fiche introuvable");
       if (!AN.myVote.get(e.id, me.id, "signal")) { AN.vote.run(e.id, me.id, "signal", String(b.p_motif || "").slice(0, 200) || null, nowIso()); AN.sig.run(e.id); if (e.type === "medecin" && /^Ce médecin ne veut plus/.test(b.p_motif || "")) db.prepare("UPDATE annuaire SET masque=1 WHERE id=?").run(e.id); }
       return anJson(AN.get.get(e.id), me); }
     case "annu_admin": adm(); return AN.all.all().filter(e => e.masque || e.nb_signal > 0).sort((x, y) => y.masque - x.masque || y.nb_signal - x.nb_signal)
@@ -344,8 +341,6 @@ http.createServer(async (req, res) => {
     if (p === "/auth/reset") return err(res, 501, "Réinitialisation par e-mail non configurée : contactez l'administrateur.");
 
     /* Annuaire public, sans compte (mêmes règles que supabase_v24.sql) */
-    if (p === "/avis/rpc/annu_public" && req.method === "POST")
-      return send(res, 200, { peut: false, entrees: AN.all.all().filter(e => !e.masque && e.type !== "medecin").slice(0, 3000).map(anPublic) });
 
     /* Routes protégées */
     const uid = verify((req.headers.authorization || "").replace(/^Bearer /, ""));

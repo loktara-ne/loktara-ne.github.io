@@ -23,4 +23,4 @@ ${e.f?`✅ En attendant :
 ${e.f.map(r=>"• "+r).join(`
 `)}
 
-`:""}${location.origin}${location.pathname}#sante-${e.id}`;if(navigator.share)try{return void await navigator.share({text:n})}catch(r){if(r.name==="AbortError")return}window.open("https://wa.me/?text="+encodeURIComponent(n),"_blank","noopener")}}window.SANTE=u,window.SANTE_SRC=c,window.santeFiche=s=>o(s),window.santeCherche=s=>{const e=nrm(s).trim().split(/\s+/).filter(Boolean);return u.filter(n=>e.every(r=>p(n).includes(r)))},window.vSante=(s,e)=>o(e)?b(s,o(e)):h(s)})();
+`:""}Ces conseils ne remplacent pas une consultation.`;if(navigator.share)try{return void await navigator.share({text:n})}catch(r){if(r.name==="AbortError")return}window.open("https://wa.me/?text="+encodeURIComponent(n),"_blank","noopener")}}window.SANTE=u,window.SANTE_SRC=c,window.santeFiche=s=>o(s),window.santeCherche=s=>{const e=nrm(s).trim().split(/\s+/).filter(Boolean);return u.filter(n=>e.every(r=>p(n).includes(r)))},window.vSante=(s,e)=>o(e)?b(s,o(e)):h(s)})();

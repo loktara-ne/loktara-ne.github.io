@@ -205,7 +205,6 @@ do $$ declare f text; begin
   foreach f in array array['annu_json(public.annuaire)', 'annu_mots(text,text)', 'dem_t_lieu()'] loop
     execute 'revoke all on function public.' || f || ' from public, anon, authenticated';
   end loop;
-  execute 'grant execute on function public.annu_public() to anon, authenticated';
 end $$;
 
 -- Vérification : doit afficher « true, true, true »
