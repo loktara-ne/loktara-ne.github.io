@@ -79,8 +79,16 @@ const limited = ip => { const n = Date.now(), a = (hits.get(ip) || []).filter(t 
 
 /* ===== SOIGNANTS VÉRIFIÉS (mêmes règles que supabase_v26.sql) ===== */
 if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='acces_ancien'").get()) db.exec("CREATE TABLE acces_ancien(user_id TEXT PRIMARY KEY); INSERT INTO acces_ancien SELECT id FROM users;");
-const soignantOk = me => { const st = (AV.acces.get(me.id) || {}).statut; return pub(me).isAdmin || st === "actif" || (st !== "suspendu" && !!db.prepare("SELECT 1 FROM acces_ancien WHERE user_id=?").get(me.id)); };
-const soignantEtat = me => { const a = AV.acces.get(me.id) || {}; return { ok: soignantOk(me), statut: a.statut || "aucun", motif: a.motif || null, demande_le: a.demande_le || null,
+/* Accès libre (mêmes règles que supabase_v33.sql) : un nom d'utilisateur suffit, l'administrateur referme quand il veut */
+db.exec("CREATE TABLE IF NOT EXISTS reglages(cle TEXT PRIMARY KEY, valeur TEXT); INSERT OR IGNORE INTO reglages VALUES('acces_libre','oui'); CREATE TABLE IF NOT EXISTS invites(id TEXT PRIMARY KEY, cree_le TEXT)");
+const libre = () => (db.prepare("SELECT valeur FROM reglages WHERE cle='acces_libre'").get() || {}).valeur === "oui";
+const invite = id => ({ id, nom: "", prenom: "", email: "", tel: "", profession: "generaliste", specialite: null, is_admin: 0, invite: true });
+const LECTURE = ["reglage_acces", "avis_liste", "dem_liste", "annu_liste", "avis_photo_lire"];
+db.exec(`INSERT OR IGNORE INTO reglages VALUES('acces_ouvert_le','${new Date().toISOString()}')`);
+const ouvertLe = db.prepare("SELECT valeur FROM reglages WHERE cle='acces_ouvert_le'").get().valeur;
+const libreEtat = () => ({ libre: libre(), invites: db.prepare("SELECT COUNT(*) n FROM invites").get().n, semaine: db.prepare("SELECT COUNT(*) n FROM invites WHERE cree_le>?").get(new Date(Date.now() - 7 * 864e5).toISOString()).n });
+const soignantOk = me => { const st = (AV.acces.get(me.id) || {}).statut; return pub(me).isAdmin || (libre() && st !== "suspendu") || st === "actif" || (st !== "suspendu" && !!db.prepare("SELECT 1 FROM acces_ancien WHERE user_id=?").get(me.id)); };
+const soignantEtat = me => { const a = AV.acces.get(me.id) || {}; return { ok: soignantOk(me), libre: libre(), statut: a.statut || "aucun", motif: a.motif || null, demande_le: a.demande_le || null,
   attente: pub(me).isAdmin ? db.prepare("SELECT COUNT(*) n FROM avis_acces WHERE statut='attente'").get().n : null }; };
 
 /* ===== DEMANDES ENTRE SOIGNANTS (mêmes règles que supabase_v25.sql) : aucun identifiant d'utilisateur ===== */
@@ -100,7 +108,7 @@ function trfRpc(name, b, me) {
       if (!t) throw avErr("Ce dossier n'est plus disponible : il a expiré ou il a été annulé");
       if (t.de !== me.id) { if (t.ouvert_par && t.ouvert_par !== me.id) throw avErr("Ce dossier a déjà été ouvert par un autre soignant. Demandez un nouvel envoi.");
         if (!t.ouvert_le) db.prepare("UPDATE transferts SET ouvert_par=?, ouvert_le=? WHERE id=?").run(me.id, now, t.id); }
-      return { contenu: t.contenu, cree: t.cree_le, expire: t.expire_le, de: nom(t.de), moi: t.de === me.id }; }
+      return { contenu: t.contenu, cree: t.cree_le, expire: t.expire_le, de: nom(t.de) || null, moi: t.de === me.id }; }
     case "trf_mes": return db.prepare("SELECT * FROM transferts WHERE de=? ORDER BY cree_le DESC").all(me.id).map(t => ({ id: t.id, cree: t.cree_le, expire: t.expire_le, ouvert: t.ouvert_le, par: t.ouvert_le ? nom(t.ouvert_par) || "un soignant" : null }));
     case "trf_annuler": db.prepare("DELETE FROM transferts WHERE id=? AND de=?").run(String(b.p_id || ""), me.id); return null;
   }
@@ -139,7 +147,7 @@ const AV = {
   purge: db.prepare("DELETE FROM avis WHERE cree_le<?"),
   quota: db.prepare("INSERT INTO avis_quota(user_id,jour,n_avis,n_rep,n_annu) VALUES(?,?,?,?,?) ON CONFLICT(user_id,jour) DO UPDATE SET n_avis=n_avis+excluded.n_avis,n_rep=n_rep+excluded.n_rep,n_annu=n_annu+excluded.n_annu RETURNING n_avis,n_rep,n_annu"),
 };
-const avGroupe = me => { const a = AV.acces.get(me.id); return a && a.statut === "actif" && a.groupe === me.profession && (a.specialite || null) === (me.specialite || null) ? a.groupe : !["suspendu", "refuse"].includes((a || {}).statut) && db.prepare("SELECT 1 FROM acces_ancien WHERE user_id=?").get(me.id) ? "generaliste" : null; };
+const avGroupe = me => { const a = AV.acces.get(me.id); return libre() && !["actif", "suspendu"].includes((a || {}).statut) ? "generaliste" : a && a.statut === "actif" && a.groupe === me.profession && (a.specialite || null) === (me.specialite || null) ? a.groupe : !["suspendu", "refuse"].includes((a || {}).statut) && db.prepare("SELECT 1 FROM acces_ancien WHERE user_id=?").get(me.id) ? "generaliste" : null; };
 const avRepondant = me => ["specialiste", "resident"].includes(avGroupe(me)) ? me.specialite : null;
 const avVisible = a => (a.nb_rep === 0 && a.cree_le > ago(7 * 864e5)) || a.cree_le > ago(864e5);
 db.exec("CREATE TABLE IF NOT EXISTS avis_photos(id TEXT PRIMARY KEY, avis_id TEXT, cree_le TEXT, image TEXT)");
@@ -169,7 +177,10 @@ function avRpc(name, b, me) {
   const isAdm = pub(me).isAdmin, annuPeut = () => !!avGroupe(me) || isAdm, adm = () => { if (!isAdm) throw Object.assign(new Error("Réservé à l'administrateur"), { status: 403 }); };
   const need = () => { const g = avGroupe(me); if (!g) throw Object.assign(new Error("Accès à l'option Avis non autorisé"), { status: 403 }); return g; };
   const okContenu = c => { if (!c || typeof c !== "object" || Array.isArray(c)) throw avErr("Contenu invalide"); const t = JSON.stringify(c); if (EMAIL_RE.test(t)) throw avErr("Adresse e-mail interdite dans un avis (anonymat)"); return t; };
+  if (me.anon && !LECTURE.includes(name)) throw Object.assign(new Error("Session expirée, reconnectez-vous."), { status: 401 });
   switch (name) {
+    case "reglage_acces": return { libre: libre() };
+    case "admin_acces_libre": adm(); if (typeof b.p_libre === "boolean") db.prepare("UPDATE reglages SET valeur=? WHERE cle='acces_libre'").run(b.p_libre ? "oui" : "non"); return libreEtat();
     case "avis_mon_acces": return monAcces(me);
     case "avis_demander": {
       const carte = b.p_carte ?? null;
@@ -213,7 +224,7 @@ function avRpc(name, b, me) {
       if ((b.p_ticket && a.ticket_hash === H(b.p_ticket)) || (avGroupe(me) && avVisible(a))) return f.image; throw avErr("Photo réservée aux soignants vérifiés"); }
     case "avis_photo_retirer": { const f = db.prepare("SELECT * FROM avis_photos WHERE id=?").get(String(b.p_id)), a = f && AV.get.get(f.avis_id); if (a && a.ticket_hash === H(b.p_ticket)) db.prepare("DELETE FROM avis_photos WHERE id=?").run(f.id); return null; }
     /* ----- « Où trouver ? » (mêmes règles que supabase_v13.sql) ----- */
-    case "annu_liste": if (!soignantOk(me)) throw Object.assign(new Error("Réservé aux soignants vérifiés"), { status: 403 }); return { peut: annuPeut(), entrees: AN.all.all().filter(e => (!e.masque && (e.type !== "medecin" || soignantOk(me))) || isAdm).slice(0, 3000).map(e => anJson(e, me)) };
+    case "annu_liste": if (!soignantOk(me)) throw Object.assign(new Error("Réservé aux soignants vérifiés"), { status: 403 }); return { peut: annuPeut() && !me.anon, entrees: AN.all.all().filter(e => (!e.masque && (e.type !== "medecin" || (soignantOk(me) && !me.anon && (!me.invite || e.cree_le >= ouvertLe)))) || isAdm).slice(0, 3000).map(e => anJson(e, me)) };
     case "annu_enregistrer": { if (!annuPeut()) throw Object.assign(new Error("Seuls les soignants dont l'accès est validé peuvent compléter l'annuaire"), { status: 403 });
       const p = b.p && typeof b.p === "object" && !Array.isArray(b.p) ? b.p : null; if (!p) throw avErr("Fiche invalide");
       const T = (k, n) => { const v = String(p[k] ?? "").trim(); return v ? v.slice(0, n) : null; };
@@ -338,14 +349,21 @@ http.createServer(async (req, res) => {
       if (!u || !checkPw(b.password || "", u.hash)) return err(res, 401, "Identifiant ou mot de passe incorrect.");
       return send(res, 200, { token: sign(u.id), user: pub(u) });
     }
+    if (p === "/auth/invite" && req.method === "POST") {
+      if (!libre()) return err(res, 403, "Un compte est maintenant nécessaire."); const id = "inv:" + randomUUID();
+      db.prepare("INSERT INTO invites(id,cree_le) VALUES(?,?)").run(id, new Date().toISOString()); return send(res, 201, { token: sign(id) });
+    }
     if (p === "/auth/reset") return err(res, 501, "Réinitialisation par e-mail non configurée : contactez l'administrateur.");
 
     /* Annuaire public, sans compte (mêmes règles que supabase_v24.sql) */
 
     /* Routes protégées */
     const uid = verify((req.headers.authorization || "").replace(/^Bearer /, ""));
-    const me = uid && q.userById.get(uid);
-    if (!me) return err(res, 401, "Session expirée, reconnectez-vous.");
+    const sans = /^\/contenu/.test(p) ? req.method === "GET" : LECTURE.includes(p.replace("/avis/rpc/", ""));
+    const me = uid && uid.startsWith("inv:") ? invite(uid) : (uid && q.userById.get(uid)) || (sans ? { ...invite("anon"), anon: true } : null);
+    /* Les dossiers d'un invité restent sur son téléphone */
+    if (me && me.invite && !/^\/(contenu|avis\/rpc|traduire)/.test(p)) return err(res, 403, "Un compte est nécessaire.");
+    if (!me || (me.anon && !libre() && p !== "/avis/rpc/reglage_acces")) return err(res, 401, "Session expirée, reconnectez-vous.");
     if (p === "/auth/logout") return send(res, 204);
     if (p === "/auth/me" && req.method === "GET") return send(res, 200, pub(me));
     if (p === "/auth/me" && req.method === "PATCH") { const b = await readJSON(req); let sp = me.specialite || null;
